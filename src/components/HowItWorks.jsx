@@ -48,7 +48,7 @@ export default function HowItWorks() {
   return (
     <section
       id="how-it-works"
-      className="overflow-x-hidden border-b-[1.5px] border-[#142139] bg-[#FFFFFF] py-16 sm:py-20"
+      className="scroll-mt-16 overflow-x-clip border-b-[1.5px] border-[#142139] bg-[#FFFFFF] py-16 sm:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Section Header */}

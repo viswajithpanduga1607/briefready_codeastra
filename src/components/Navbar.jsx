@@ -2,117 +2,6 @@ import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { KeyRound, Menu, X } from 'lucide-react';
 
-/**
- * Custom inline SVG wordmark for "WE CODE CODERS" in Signature Red (#E91C25).
- * Row 1: condensed heavy "WE", outlined "C" with subtle arrow-tip stroke, heavy "ODE".
- * Row 2: outlined "C" with arrow-tip, heavy "ODER", thin "S" with arrow-tip.
- */
-function WeCodeCodersMark() {
-  return (
-    <svg
-      viewBox="0 0 184 54"
-      className="h-7 w-auto shrink-0 select-none sm:h-9"
-      role="img"
-      aria-label="WE CODE CODERS"
-      xmlns="http://www.w3.org/2000/svg"
-    >
-      {/* ROW 1: WE [C↗] ODE */}
-      <text
-        x="0"
-        y="22"
-        fill="#E91C25"
-        fontFamily="'Syne', sans-serif"
-        fontWeight="800"
-        fontSize="22"
-        letterSpacing="-1.2"
-      >
-        WE
-      </text>
-
-      {/* Outlined C with subtle arrow-tip stroke on Row 1 */}
-      <g transform="translate(49, 4)">
-        <path
-          d="M 17 4.5 A 9.5 9.5 0 1 0 17 15.5"
-          fill="none"
-          stroke="#E91C25"
-          strokeWidth="2.4"
-          strokeLinecap="square"
-        />
-        <polyline
-          points="13.5,1.8 18,4.5 14.2,8"
-          fill="none"
-          stroke="#E91C25"
-          strokeWidth="1.9"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-        />
-      </g>
-
-      <text
-        x="71"
-        y="22"
-        fill="#E91C25"
-        fontFamily="'Syne', sans-serif"
-        fontWeight="800"
-        fontSize="22"
-        letterSpacing="-1"
-      >
-        ODE
-      </text>
-
-      {/* ROW 2: [C↗] ODER [S↗] */}
-      <g transform="translate(2, 29)">
-        <path
-          d="M 17 4.5 A 9.5 9.5 0 1 0 17 15.5"
-          fill="none"
-          stroke="#E91C25"
-          strokeWidth="2.4"
-          strokeLinecap="square"
-        />
-        <polyline
-          points="13.5,1.8 18,4.5 14.2,8"
-          fill="none"
-          stroke="#E91C25"
-          strokeWidth="1.9"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-        />
-      </g>
-
-      <text
-        x="24"
-        y="47"
-        fill="#E91C25"
-        fontFamily="'Syne', sans-serif"
-        fontWeight="800"
-        fontSize="22"
-        letterSpacing="-1"
-      >
-        ODER
-      </text>
-
-      {/* Thin S with subtle arrow-tip stroke on Row 2 */}
-      <g transform="translate(124, 29)">
-        <path
-          d="M 13.5 4.2 C 12 2.2 6 2 4.5 5.2 C 3.2 8.2 7.5 9.4 10.5 10.3 C 14.2 11.4 15.5 14.5 13 17 C 10.5 19.4 4.8 18.8 3 16"
-          fill="none"
-          stroke="#E91C25"
-          strokeWidth="1.75"
-          strokeLinecap="square"
-        />
-        <polyline
-          points="11,1.6 14.5,4.4 10.6,6.4"
-          fill="none"
-          stroke="#E91C25"
-          strokeWidth="1.65"
-          strokeLinecap="square"
-          strokeLinejoin="miter"
-        />
-      </g>
-    </svg>
-  );
-}
-
 const NAV_LINKS = [
   { href: '#workspace', label: '01 WORKSPACE' },
   { href: '#how-it-works', label: '02 HOW IT WORKS' },
@@ -121,7 +10,7 @@ const NAV_LINKS = [
 ];
 
 /**
- * Sticky editorial top navigation bar with brand wordmark, section anchors,
+ * Sticky editorial top navigation bar with BriefReady brand wordmark, section anchors,
  * mobile drawer toggle, and BYOK modal trigger.
  */
 export default function Navbar({ apiKey, onOpenApiKeyModal }) {
@@ -134,22 +23,27 @@ export default function Navbar({ apiKey, onOpenApiKeyModal }) {
   };
 
   return (
-    <header className="sticky top-0 z-40 border-b-[1.5px] border-[#142139] bg-[#F1EDE3]">
+    <header className="sticky top-0 z-50 border-b-[1.5px] border-[#142139] bg-[#F1EDE3]">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-3 sm:px-6 lg:px-8">
-        {/* Left: WE CODE CODERS wordmark + vertical divider + BRIEFREADY tag */}
+        {/* Left: BriefReady Signature Red wordmark + vertical divider + by FTS.19 tag */}
         <a
           href="#top"
-          className="flex min-w-0 items-center gap-2 focus:outline-none sm:gap-3"
+          className="flex min-w-0 items-center gap-2.5 focus:outline-none sm:gap-3"
           aria-label="BriefReady Home"
         >
-          <WeCodeCodersMark />
+          <span
+            className="shrink-0 text-xl font-extrabold tracking-tight text-[#E91C25] sm:text-2xl"
+            style={{ fontFamily: "'Syne', sans-serif" }}
+          >
+            BriefReady
+          </span>
           <span className="h-7 w-[1.5px] shrink-0 bg-[#142139] sm:h-8" aria-hidden="true" />
           <div className="flex min-w-0 flex-col">
-            <span className="truncate font-mono-tech text-[11px] font-bold tracking-[0.12em] text-[#142139] sm:text-sm sm:tracking-[0.14em]">
-              BRIEFREADY
-            </span>
-            <span className="hidden font-mono-tech text-[10px] font-medium tracking-[0.08em] text-[#142139]/75 sm:block">
-              BY TEAM FTS.19
+            <span
+              className="truncate text-xs font-bold tracking-[0.04em] text-[#142139] sm:text-sm"
+              style={{ fontFamily: "'JetBrains Mono', monospace" }}
+            >
+              by FTS.19
             </span>
           </div>
         </a>

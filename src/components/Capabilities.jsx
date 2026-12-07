@@ -53,7 +53,7 @@ export default function Capabilities() {
   return (
     <section
       id="capabilities"
-      className="overflow-x-hidden border-b-[1.5px] border-[#142139] bg-[#142139] py-16 text-[#F1EDE3] sm:py-20"
+      className="scroll-mt-16 overflow-x-clip border-b-[1.5px] border-[#142139] bg-[#142139] py-16 text-[#F1EDE3] sm:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Section Heading */}

@@ -29,7 +29,7 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen overflow-x-hidden bg-[#F1EDE3] text-[#142139]">
+    <div className="min-h-screen overflow-x-clip bg-[#F1EDE3] text-[#142139]">
       <Navbar
         apiKey={apiKey}
         onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}

@@ -60,7 +60,7 @@ export default function Hero({ onLoadSampleAndScroll }) {
         {/* Ribbon 1: Deep Navy with Cream text */}
         <div className="-mx-24 -rotate-[4deg] border-y-[1.5px] border-[#142139] bg-[#142139] text-[#F1EDE3]">
           <motion.div style={{ x: navyRibbonX }}>
-            <TickerTrack phrase="WE CODE CODERS — INDEPENDENT BUILDER CULTURE" />
+            <TickerTrack phrase="BRIEFREADY BY FTS.19 — VERIFY BEFORE YOU BUILD" />
           </motion.div>
         </div>
 
@@ -74,7 +74,7 @@ export default function Hero({ onLoadSampleAndScroll }) {
         {/* Ribbon 3: Ribbon Lime with Deep Navy text */}
         <div className="-mx-24 -rotate-[2.5deg] border-y-[1.5px] border-[#142139] bg-[#D4E96F] text-[#142139]">
           <motion.div style={{ x: limeRibbonX }}>
-            <TickerTrack phrase="CONFIRMED · UNCLEAR · MISSING — READY TO BUILD" />
+            <TickerTrack phrase="EVERY REQUIREMENT QUOTED — ZERO GUESSWORK" />
           </motion.div>
         </div>
       </div>
