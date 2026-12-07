@@ -1,0 +1,101 @@
+@import "tailwindcss";
+
+/* ==========================================================================
+   BriefReady Design Tokens & Utility Classes
+   Strict Palette:
+     Cream Canvas : #F1EDE3
+     Deep Navy    : #142139
+     Card Navy    : #1D2E4D
+     Signature Red: #E91C25
+     Ribbon Pink  : #F0A0B0
+     Ribbon Lime  : #D4E96F
+     Pure White   : #FFFFFF
+   ========================================================================== */
+
+@theme {
+  --font-serif-editorial: "Playfair Display", Georgia, serif;
+  --font-display: "Syne", sans-serif;
+  --font-mono-label: "JetBrains Mono", monospace;
+  --font-sans-body: "Inter", system-ui, sans-serif;
+}
+
+@layer base {
+  html {
+    font-family: "Inter", system-ui, sans-serif;
+    background-color: #F1EDE3;
+    color: #142139;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    overflow-x: hidden;
+    background-color: #F1EDE3;
+    color: #142139;
+  }
+}
+
+/* Display typography helpers */
+.font-editorial {
+  font-family: "Playfair Display", Georgia, serif;
+  font-style: italic;
+  font-weight: 700;
+}
+
+.font-syne {
+  font-family: "Syne", sans-serif;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.font-mono-tech {
+  font-family: "JetBrains Mono", monospace;
+  text-transform: uppercase;
+}
+
+/* Outlined display text rule required by visual spec */
+.display-outline {
+  -webkit-text-stroke: 1.5px #142139;
+  color: transparent;
+}
+
+/* Crisp Neo-Editorial borders & offset solid shadows */
+.brutal-border {
+  border: 1.5px solid #142139;
+}
+
+.brutal-shadow {
+  box-shadow: 4px 4px 0px #142139;
+}
+
+.brutal-shadow-sm {
+  box-shadow: 2px 2px 0px #142139;
+}
+
+.brutal-shadow-white {
+  box-shadow: 4px 4px 0px #FFFFFF;
+}
+
+.brutal-btn {
+  border: 1.5px solid #142139;
+  border-radius: 2px;
+  box-shadow: 4px 4px 0px #142139;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, background-color 0.14s ease;
+}
+
+.brutal-btn:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 5px 5px 0px #142139;
+}
+
+.brutal-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 2px 2px 0px #142139;
+}
+
+/* Subtle editorial grid background utility using exact palette lines */
+.bg-editorial-grid {
+  background-image:
+    linear-gradient(to right, rgba(20, 33, 57, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(20, 33, 57, 0.06) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
