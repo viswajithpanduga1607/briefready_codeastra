@@ -39,7 +39,7 @@ export default function AboutSection() {
   return (
     <section
       id="about"
-      className="border-b-[1.5px] border-[#142139] bg-[#F1EDE3] py-16 sm:py-20"
+      className="overflow-x-hidden border-b-[1.5px] border-[#142139] bg-[#F1EDE3] py-16 sm:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Section Header */}
@@ -79,29 +79,33 @@ export default function AboutSection() {
             </div>
 
             <div className="grid grid-cols-2 gap-3 lg:col-span-4">
-              <div className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-4">
+              <div className="min-w-0 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-3.5 sm:p-4">
                 <span className="font-mono-tech text-[10px] font-bold text-[#142139]/75">
                   TRACK
                 </span>
-                <p className="font-syne mt-1 text-base text-[#142139]">CODEASTRA 2026</p>
+                <p className="font-syne mt-1 text-sm text-[#142139] sm:text-base">
+                  CODEASTRA 2026
+                </p>
               </div>
-              <div className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-4">
+              <div className="min-w-0 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-3.5 sm:p-4">
                 <span className="font-mono-tech text-[10px] font-bold text-[#142139]/75">
                   COHORT
                 </span>
-                <p className="font-syne mt-1 text-base text-[#142139]">NIAT · 2ND YR</p>
+                <p className="font-syne mt-1 text-sm text-[#142139] sm:text-base">
+                  NIAT · 2ND YR
+                </p>
               </div>
-              <div className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] p-4 text-[#F1EDE3]">
+              <div className="min-w-0 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] p-3.5 text-[#F1EDE3] sm:p-4">
                 <span className="font-mono-tech text-[10px] font-bold text-[#D4E96F]">
                   PRIVACY
                 </span>
-                <p className="font-syne mt-1 text-base">ZERO STORAGE</p>
+                <p className="font-syne mt-1 text-sm sm:text-base">ZERO STORAGE</p>
               </div>
-              <div className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] p-4 text-[#FFFFFF]">
+              <div className="min-w-0 rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] p-3.5 text-[#FFFFFF] sm:p-4">
                 <span className="font-mono-tech text-[10px] font-bold text-[#F1EDE3]">
                   RULE
                 </span>
-                <p className="font-syne mt-1 text-base">NO GUESSING</p>
+                <p className="font-syne mt-1 text-sm sm:text-base">NO GUESSING</p>
               </div>
             </div>
           </div>

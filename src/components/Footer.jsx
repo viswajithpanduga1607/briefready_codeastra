@@ -6,7 +6,7 @@ import { ShieldCheck } from 'lucide-react';
  */
 export default function Footer() {
   return (
-    <footer className="bg-[#142139] py-12 text-[#F1EDE3]">
+    <footer className="overflow-x-hidden bg-[#142139] py-12 text-[#F1EDE3]">
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 gap-8 border-b-[1.5px] border-[#F1EDE3]/25 pb-8 lg:grid-cols-12">
           {/* Brand Summary */}

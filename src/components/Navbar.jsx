@@ -11,7 +11,7 @@ function WeCodeCodersMark() {
   return (
     <svg
       viewBox="0 0 184 54"
-      className="h-9 w-auto shrink-0 select-none"
+      className="h-7 w-auto shrink-0 select-none sm:h-9"
       role="img"
       aria-label="WE CODE CODERS"
       xmlns="http://www.w3.org/2000/svg"
@@ -135,20 +135,20 @@ export default function Navbar({ apiKey, onOpenApiKeyModal }) {
 
   return (
     <header className="sticky top-0 z-40 border-b-[1.5px] border-[#142139] bg-[#F1EDE3]">
-      <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6 lg:px-8">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-3 sm:px-6 lg:px-8">
         {/* Left: WE CODE CODERS wordmark + vertical divider + BRIEFREADY tag */}
         <a
           href="#top"
-          className="flex items-center gap-3 focus:outline-none"
+          className="flex min-w-0 items-center gap-2 focus:outline-none sm:gap-3"
           aria-label="BriefReady Home"
         >
           <WeCodeCodersMark />
-          <span className="h-8 w-[1.5px] bg-[#142139]" aria-hidden="true" />
-          <div className="flex flex-col">
-            <span className="font-mono-tech text-xs font-bold tracking-[0.14em] text-[#142139] sm:text-sm">
+          <span className="h-7 w-[1.5px] shrink-0 bg-[#142139] sm:h-8" aria-hidden="true" />
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate font-mono-tech text-[11px] font-bold tracking-[0.12em] text-[#142139] sm:text-sm sm:tracking-[0.14em]">
               BRIEFREADY
             </span>
-            <span className="font-mono-tech text-[10px] font-medium tracking-[0.08em] text-[#142139]/75">
+            <span className="hidden font-mono-tech text-[10px] font-medium tracking-[0.08em] text-[#142139]/75 sm:block">
               BY TEAM FTS.19
             </span>
           </div>
@@ -168,11 +168,11 @@ export default function Navbar({ apiKey, onOpenApiKeyModal }) {
         </nav>
 
         {/* Right: API KEY button + mobile menu trigger */}
-        <div className="flex items-center gap-3">
+        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={handleOpenModal}
-            className={`brutal-btn inline-flex items-center gap-2 px-3.5 py-2 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#142139] ${
+            className={`brutal-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] sm:gap-2 sm:px-3.5 sm:py-2 sm:text-xs sm:tracking-[0.08em] ${
               apiKey ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF] hover:bg-[#D4E96F]'
             }`}
           >

@@ -456,11 +456,19 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
     const markdown = buildBriefMarkdown(briefDraft, checklist);
     try {
       await navigator.clipboard.writeText(markdown);
-      setCopiedBrief(true);
-      setTimeout(() => setCopiedBrief(false), 1800);
     } catch {
-      setCopiedBrief(false);
+      const textarea = document.createElement('textarea');
+      textarea.value = markdown;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'absolute';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
     }
+    setCopiedBrief(true);
+    setTimeout(() => setCopiedBrief(false), 1800);
   };
 
   const handleDownloadDocx = async () => {
@@ -479,12 +487,23 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
       .join('\n\n');
     try {
       await navigator.clipboard.writeText(plainText);
-      setCopiedQuestions(true);
-      setTimeout(() => setCopiedQuestions(false), 2000);
     } catch {
-      setCopiedQuestions(false);
+      const textarea = document.createElement('textarea');
+      textarea.value = plainText;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'absolute';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      document.execCommand('copy');
+      document.body.removeChild(textarea);
     }
+    setCopiedQuestions(true);
+    setTimeout(() => setCopiedQuestions(false), 2000);
   };
+
+  // Prevent blank submission when both text and attachment are empty
+  const isSourceEmpty = !requestText.trim() && !attachment;
 
   // Requirements list filtering
   const requirements = auditResult.requirements || [];
@@ -512,7 +531,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
   return (
     <section
       id="workspace"
-      className="border-b-[1.5px] border-[#142139] bg-[#F1EDE3] py-16 sm:py-20"
+      className="overflow-x-hidden border-b-[1.5px] border-[#142139] bg-[#F1EDE3] py-14 sm:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
         {/* Section Heading & Dynamic BYOK Status Strip */}
@@ -531,15 +550,15 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
             <button
               type="button"
               onClick={onOpenApiKeyModal}
-              className={`inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] transition-colors ${
+              className={`inline-flex max-w-full items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 text-left font-mono-tech text-[10px] font-bold tracking-[0.04em] text-[#142139] transition-colors sm:text-[11px] sm:tracking-[0.06em] ${
                 hasPersonalKey
                   ? 'bg-[#D4E96F] hover:bg-[#FFFFFF]'
                   : 'bg-[#F0A0B0] hover:bg-[#D4E96F]'
               }`}
               title="Click to configure your in-memory Gemini API key"
             >
-              <KeyRound className="h-3.5 w-3.5" />
-              <span>
+              <KeyRound className="h-3.5 w-3.5 shrink-0" />
+              <span className="break-words">
                 {hasPersonalKey
                   ? 'USING PERSONAL GEMINI KEY (ACTIVE)'
                   : 'USING SHARED DEMO KEY (MAY RATE-LIMIT)'}
@@ -556,7 +575,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
         {/* 2-Column Split Workbench: 5 cols left / 7 cols right */}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
           {/* LEFT PANE: 01 // CLIENT REQUEST SOURCE */}
-          <div className="brutal-border brutal-shadow flex flex-col rounded-[4px] bg-[#FFFFFF] p-5 sm:p-6 lg:col-span-5">
+          <div className="brutal-border brutal-shadow flex min-w-0 flex-col rounded-[4px] bg-[#FFFFFF] p-4 sm:p-6 lg:col-span-5">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b-[1.5px] border-[#142139] pb-4">
               <div>
                 <span className="font-mono-tech text-xs font-bold tracking-[0.08em] text-[#142139]">
@@ -718,7 +737,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                     transition={{ duration: 0.18 }}
                     className="overflow-hidden border-t-[1.5px] border-[#142139] bg-[#FFFFFF]"
                   >
-                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap p-3 font-mono-tech text-[11px] normal-case leading-relaxed text-[#142139]/85">
+                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words p-3 font-mono-tech text-[11px] normal-case leading-relaxed text-[#142139]/85">
                       {extractedText}
                     </pre>
                   </motion.div>
@@ -726,12 +745,22 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
               </AnimatePresence>
             </div>
 
+            {/* Empty-input validation notice */}
+            {isSourceEmpty && (
+              <p
+                role="status"
+                className="mt-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F0A0B0] px-3 py-2 font-mono-tech text-[11px] font-bold text-[#142139]"
+              >
+                ENTER A CLIENT REQUEST OR ATTACH A FILE TO SCAN.
+              </p>
+            )}
+
             {/* Primary Red Action Button with Crisp Editorial Loading State */}
             <button
               type="button"
               onClick={handleAnalyze}
-              disabled={isScanning}
-              className="brutal-btn mt-5 flex w-full items-center justify-center gap-2 bg-[#E91C25] px-5 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] disabled:cursor-wait disabled:opacity-90 sm:text-sm"
+              disabled={isScanning || isSourceEmpty}
+              className="brutal-btn mt-4 flex w-full items-center justify-center gap-2 bg-[#E91C25] px-5 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] disabled:cursor-not-allowed disabled:opacity-55 sm:text-sm"
             >
               {isScanning ? (
                 <>
@@ -745,7 +774,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
           </div>
 
           {/* RIGHT PANE: STRUCTURED REVIEW (7 cols) */}
-          <div className="brutal-border brutal-shadow flex flex-col rounded-[4px] bg-[#FFFFFF] p-5 sm:p-6 lg:col-span-7">
+          <div className="brutal-border brutal-shadow flex min-w-0 flex-col rounded-[4px] bg-[#FFFFFF] p-4 sm:p-6 lg:col-span-7">
             {/* Dynamic Top NO-GUESS GUARANTEE Pill + Scan Timestamp */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b-[1.5px] border-[#142139] pb-4">
               <span
@@ -901,7 +930,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                       {/* Verbatim Quote Box */}
                       <div className="mt-3 flex items-start gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-3 py-2 text-xs text-[#142139]">
                         <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E91C25]" />
-                        <span className="font-mono-tech text-[11px] normal-case leading-snug">
+                        <span className="min-w-0 break-words font-mono-tech text-[11px] normal-case leading-snug">
                           {item.exactQuote
                             ? `"${item.exactQuote}"`
                             : 'NO VERBATIM QUOTE IN SOURCE — FLAGGED AS MISSING'}
@@ -1149,14 +1178,18 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                   <button
                     type="button"
                     onClick={handleCopyBrief}
-                    className="inline-flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#FFFFFF] bg-[#1D2E4D] px-3.5 py-2 font-mono-tech text-xs font-bold text-[#FFFFFF] transition-colors hover:bg-[#D4E96F] hover:text-[#142139]"
+                    className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] px-3.5 py-2 font-mono-tech text-xs font-bold transition-colors ${
+                      copiedBrief
+                        ? 'border-[#142139] bg-[#D4E96F] text-[#142139]'
+                        : 'border-[#FFFFFF] bg-[#1D2E4D] text-[#FFFFFF] hover:bg-[#D4E96F] hover:text-[#142139]'
+                    }`}
                   >
                     {copiedBrief ? (
                       <CheckCircle2 className="h-3.5 w-3.5" />
                     ) : (
                       <Copy className="h-3.5 w-3.5" />
                     )}
-                    <span>{copiedBrief ? 'COPIED BRIEF' : 'Copy Brief'}</span>
+                    <span>{copiedBrief ? 'Copied!' : 'Copy Brief'}</span>
                   </button>
 
                   <div className="flex flex-wrap items-center gap-2">
@@ -1246,17 +1279,19 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                 <button
                   type="button"
                   onClick={handleCopyQuestions}
-                  className="brutal-btn flex w-full items-center justify-center gap-2 bg-[#142139] px-5 py-3.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] hover:bg-[#E91C25]"
+                  className={`brutal-btn flex w-full items-center justify-center gap-2 px-5 py-3.5 font-mono-tech text-xs font-bold tracking-[0.08em] ${
+                    copiedQuestions
+                      ? 'bg-[#D4E96F] text-[#142139]'
+                      : 'bg-[#142139] text-[#FFFFFF] hover:bg-[#E91C25]'
+                  }`}
                 >
                   {copiedQuestions ? (
-                    <CheckCircle2 className="h-4 w-4 text-[#D4E96F]" />
+                    <CheckCircle2 className="h-4 w-4 text-[#142139]" />
                   ) : (
                     <Copy className="h-4 w-4" />
                   )}
                   <span>
-                    {copiedQuestions
-                      ? 'COPIED PLAIN-TEXT QUESTIONS TO CLIPBOARD'
-                      : 'Copy Questions as Plain Text'}
+                    {copiedQuestions ? 'Copied!' : 'Copy Questions as Plain Text'}
                   </span>
                 </button>
 

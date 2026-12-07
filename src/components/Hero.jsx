@@ -99,11 +99,11 @@ export default function Hero({ onLoadSampleAndScroll }) {
           </div>
 
           {/* Mixed Editorial Headline: Playfair Italic + Solid Syne + Outlined Syne */}
-          <h1 className="text-4xl leading-[1.06] tracking-tight text-[#142139] sm:text-6xl lg:text-[4.25rem]">
-            <span className="font-editorial block text-3xl sm:text-5xl lg:text-[3.5rem]">
+          <h1 className="leading-[1.06] tracking-tight text-[#142139]">
+            <span className="font-editorial block text-2xl sm:text-5xl lg:text-[3.5rem]">
               Turn vague requests into
             </span>
-            <span className="font-syne mt-2 block">
+            <span className="font-syne mt-2 block text-[1.95rem] sm:text-6xl lg:text-[4.25rem]">
               VERIFIED{' '}
               <span className="display-outline">BRIEFS.</span>
             </span>
@@ -120,11 +120,11 @@ export default function Hero({ onLoadSampleAndScroll }) {
           </p>
 
           {/* Primary & Secondary CTA Buttons */}
-          <div className="mt-8 flex flex-wrap items-center gap-4">
+          <div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
             <button
               type="button"
               onClick={scrollToWorkspace}
-              className="brutal-btn inline-flex items-center gap-2.5 bg-[#E91C25] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] sm:text-sm"
+              className="brutal-btn inline-flex w-full items-center justify-center gap-2.5 bg-[#E91C25] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] sm:w-auto sm:text-sm"
             >
               <span>START REVIEWING</span>
               <ArrowDown className="h-4 w-4" />
@@ -133,7 +133,7 @@ export default function Hero({ onLoadSampleAndScroll }) {
             <button
               type="button"
               onClick={onLoadSampleAndScroll}
-              className="brutal-btn inline-flex items-center gap-2.5 bg-[#FFFFFF] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#142139] hover:bg-[#F0A0B0] sm:text-sm"
+              className="brutal-btn inline-flex w-full items-center justify-center gap-2.5 bg-[#FFFFFF] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#142139] hover:bg-[#F0A0B0] sm:w-auto sm:text-sm"
             >
               <FileText className="h-4 w-4" />
               <span>LOAD VAGUE SAMPLE</span>
