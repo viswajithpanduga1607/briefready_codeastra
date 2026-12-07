@@ -126,6 +126,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
   const [verificationStats, setVerificationStats] = useState(
     () => structuredClone(SAMPLE_API_RESPONSE.verificationStats)
   );
+  const [sourceTruncated, setSourceTruncated] = useState(false);
   const [activeTab, setActiveTab] = useState('audit');
   const [statusFilter, setStatusFilter] = useState('All');
 
@@ -160,6 +161,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
     const freshSample = structuredClone(SAMPLE_API_RESPONSE);
     setAuditResult(freshSample.analysis);
     setVerificationStats(freshSample.verificationStats);
+    setSourceTruncated(false);
     setBriefDraft(freshSample.analysis.briefDraft);
     setChecklist(hydrateChecklist(freshSample.analysis.checklist));
     setStatusFilter('All');
@@ -308,6 +310,7 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
       setVerificationStats(
         data.verificationStats || { totalQuoted: 0, verifiedCount: 0, downgradedCount: 0 }
       );
+      setSourceTruncated(Boolean(data.sourceTruncated));
       setBriefDraft(structuredClone(data.analysis.briefDraft));
       setChecklist(hydrateChecklist(data.analysis.checklist));
       setStatusFilter('All');
@@ -520,11 +523,14 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
   };
 
   // Dynamic No-Guess Guarantee badge computed from backend verificationStats
+  const totalQuoted = Number(verificationStats?.totalQuoted || 0);
+  const verifiedCount = Number(verificationStats?.verifiedCount || 0);
   const downgradedCount = Number(verificationStats?.downgradedCount || 0);
+  const quoteRatioSuffix = totalQuoted > 0 ? ` (${verifiedCount}/${totalQuoted})` : '';
   const guaranteeBadgeText =
     downgradedCount > 0
-      ? `NO-GUESS GUARANTEE: ${downgradedCount} AUTO-DOWNGRADED TO UNCLEAR`
-      : 'NO-GUESS GUARANTEE: 100% QUOTES VERIFIED';
+      ? `NO-GUESS GUARANTEE: ${downgradedCount} AUTO-DOWNGRADED TO UNCLEAR${quoteRatioSuffix}`
+      : `NO-GUESS GUARANTEE: 100% QUOTES VERIFIED${quoteRatioSuffix}`;
 
   const hasPersonalKey = Boolean(apiKey && apiKey.trim());
 
@@ -789,6 +795,19 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                 {lastScannedNote}
               </span>
             </div>
+
+            {/* Source Truncation Notice (when canonicalSourceText exceeded 40,000 chars) */}
+            {sourceTruncated && (
+              <div
+                role="status"
+                className="mt-3 flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F0A0B0] px-3 py-2 font-mono-tech text-[11px] font-bold text-[#142139]"
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#E91C25]" />
+                <span>
+                  SOURCE CAPPED AT 40,000 CHARS TO PROTECT LATENCY &amp; TOKEN LIMITS.
+                </span>
+              </div>
+            )}
 
             {/* Verdict Summary Strip */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-4 py-2.5 text-[#F1EDE3]">

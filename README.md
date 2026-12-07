@@ -59,7 +59,7 @@ When developers or generic AI assistants guess the missing gaps—assuming a lau
 
 ### Key Technical Choices
 1. **Vite + React (`.jsx` / `.js`) + Tailwind CSS + Framer Motion:** Fast bundle output with a crisp neo-editorial design system (`#F1EDE3`, `#142139`, `#1D2E4D`, `#E91C25`, `#F0A0B0`, `#D4E96F`, `#FFFFFF`) and hardware-accelerated scroll choreography.
-2. **Vercel Serverless Proxy (`api/analyze.js` & `vercel.json`):** Keeps server demo keys off the client, enforces `maxDuration: 30` for multimodal OCR + extraction, and isolates key/model failover (`gemini-3.8-flash` → `gemini-3.5-flash-lite`, plus optional backup key) behind honest HTTP status codes (`400`, `401`/`403`, `429`, `503`).
+2. **Vercel Serverless Proxy (`api/analyze.js` & `vercel.json`):** Keeps server demo keys off the client, enforces `maxDuration: 30` for multimodal OCR + extraction, and applies locked `BRIEFREADY_SYSTEM_INSTRUCTION` + determinism guardrails (`temperature: 0.1`, `maxOutputTokens: 8192`, `40,000`-character `canonicalSourceText` cap with `sourceTruncated` reporting, `gemini-3.8-flash` → `gemini-3.5-flash-lite` failover, and deterministic `verifyQuotesAgainstSource` quote-grounding audit) behind honest HTTP status codes (`400`, `401`/`403`, `429`, `503`).
 3. **Zero-Token Client-Side Exports (`docx` + `jspdf` + `Blob`):** Document generation runs 100% in browser memory from the user's live edited state. Calling an LLM to reformat `.md`, `.docx`, or `.pdf` files would waste Gemini quota, add latency, and risk hallucinating edits the user didn't approve.
 
 ---

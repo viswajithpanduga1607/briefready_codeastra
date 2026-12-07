@@ -13,6 +13,27 @@ import { PDFParse } from 'pdf-parse';
  */
 
 const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3.0 MB strict decoded binary cap
+const MAX_CANONICAL_SOURCE_CHARS = 40000; // ~10,000 token cap to protect free-tier TPM & 30s timeout
+
+/**
+ * Locked system instruction governing BriefReady's Stage 2 structured extraction.
+ * Exported for transparency, testing, and deterministic audit verification.
+ */
+export const BRIEFREADY_SYSTEM_INSTRUCTION = `
+You are BriefReady's Requirements & Scope Auditor. Your sole job is to analyze a raw client project request (and any extracted text from a reference attachment) and convert it into a strictly grounded, zero-assumption project brief.
+
+NON-NEGOTIABLE RULES:
+1. NEVER GUESS OR INVENT FACTS: Do not assume page counts, tech stacks, budgets, deadlines, content ownership, or features unless explicitly stated in the source text.
+2. EXACT VERBATIM QUOTES ONLY: For every item labeled "Confirmed" or "Unclear", "exactQuote" MUST be an exact, character-for-character substring copied directly from the provided source text. Never paraphrase a quote. For "Missing" items, set "exactQuote" to null.
+3. FIVE REQUIRED AUDIT CATEGORIES: Evaluate the request across "Deliverables", "Features", "Constraints", "Dates", and "Responsibilities".
+4. STRICT STATUS DEFINITIONS:
+   - "Confirmed": Explicitly and unambiguously stated in the source text with a verbatim quote.
+   - "Unclear": Mentioned in the source text, but relies on subjective/vague wording or lacks actionable specifics (must include the verbatim quote).
+   - "Missing": An essential project decision not mentioned anywhere in the source text (exactQuote must be null).
+5. VAGUE-TERM & OPEN-DECISION FLAGGING: Flag subjective words (e.g., "modern", "simple", "clean", "fast", "quickly", "ASAP", "user-friendly") with their exact quote and why they create scope risk, plus list unsettled decisions.
+6. CONFIRMED-ONLY BRIEF & CHECKLIST: Build "briefDraft" and "checklist" using ONLY items verified as "Confirmed". Every unclear or missing field MUST read strictly "To be confirmed".
+7. PRIORITISED CLIENT QUESTIONS: Generate a short, prioritised list of plain-text questions ("HIGH" then "MEDIUM") to copy and send to the client to resolve every Unclear and Missing item.
+`;
 
 const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/png',
@@ -153,21 +174,7 @@ const ANALYSIS_RESPONSE_SCHEMA = {
   },
 };
 
-/**
- * System prompt governing Stage 2 structured extraction.
- * Instructs Gemini to extract only verbatim-supported facts and mark any gap "To be confirmed".
- */
-const EXTRACTION_SYSTEM_INSTRUCTION = `You are BriefReady's strict specification auditor.
-Your ONLY job is to audit raw client requests against what is explicitly written—never guess, extrapolate, or invent unstated scope.
-
-RULES:
-1. Requirements must be categorized across: "Deliverables", "Features", "Constraints", "Dates", "Responsibilities".
-2. For "Confirmed" or "Unclear" requirements, "exactQuote" MUST be an exact, character-for-character substring copied verbatim from the canonical source text. Never paraphrase inside "exactQuote".
-3. For "Missing" requirements (unstated budget, missing launch date, missing asset ownership, missing payment/auth details), set "exactQuote" to null.
-4. Flag subjective adjectives or unbounded timelines (e.g., "modern", "clean", "quickly", "ASAP", "simple", "nice", "etc.") inside "vagueTerms" with an exact verbatim "exactQuote".
-5. In "briefDraft": fill ONLY facts explicitly confirmed by the source text. Strictly write "To be confirmed" for any field ("constraints", "timeline", "responsibilities", etc.) that is unclear or missing.
-6. In "checklist": mark "status" as "Confirmed" only if directly supported by "sourceQuote"; otherwise mark "status" as "To be confirmed".
-7. In "clientQuestions": write clear, direct clarification questions prioritised as "HIGH" or "MEDIUM" so the builder can resolve every gap before coding.`;
+// Uses BRIEFREADY_SYSTEM_INSTRUCTION exported at the top of this module.
 
 /**
  * Strips optional Data URI prefix and decodes a base64 attachment strictly in memory.
@@ -637,7 +644,7 @@ export default async function handler(req, res) {
       }
     }
 
-    const canonicalSourceText = [
+    let canonicalSourceText = [
       requestText ? `CLIENT REQUEST TEXT:\n${requestText}` : '',
       extractedAttachmentText ? `ATTACHMENT TEXT:\n${extractedAttachmentText}` : '',
     ]
@@ -649,6 +656,12 @@ export default async function handler(req, res) {
         error: 'No readable text could be extracted from the request or uploaded attachment.',
         code: 'NO_EXTRACTABLE_TEXT',
       });
+    }
+
+    // Cap canonicalSourceText at 40,000 chars (~10k tokens) to protect TPM & 30s timeout
+    const sourceTruncated = canonicalSourceText.length > MAX_CANONICAL_SOURCE_CHARS;
+    if (sourceTruncated) {
+      canonicalSourceText = canonicalSourceText.slice(0, MAX_CANONICAL_SOURCE_CHARS);
     }
 
     // Stage 2: Strict structured extraction via Gemini with primary/fallback models
@@ -669,8 +682,9 @@ export default async function handler(req, res) {
             },
           ],
           config: {
-            systemInstruction: EXTRACTION_SYSTEM_INSTRUCTION,
+            systemInstruction: BRIEFREADY_SYSTEM_INSTRUCTION,
             temperature: 0.1,
+            maxOutputTokens: 8192,
             responseMimeType: 'application/json',
             responseSchema: ANALYSIS_RESPONSE_SCHEMA,
           },
@@ -695,6 +709,7 @@ export default async function handler(req, res) {
       analysis: auditedAnalysis,
       extractedAttachmentText,
       verificationStats,
+      sourceTruncated,
       keySource,
     });
   } catch (err) {
