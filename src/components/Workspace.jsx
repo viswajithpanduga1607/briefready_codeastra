@@ -10,27 +10,43 @@ import {
   Download,
   FileUp,
   HelpCircle,
+  KeyRound,
+  Loader2,
   Lock,
+  Plus,
   Quote,
+  RotateCcw,
+  ShieldAlert,
   ShieldCheck,
-  Sparkles,
   Trash2,
 } from 'lucide-react';
 import {
-  SAMPLE_AUDIT_RESULT,
+  SAMPLE_API_RESPONSE,
   SAMPLE_EXTRACTED_ATTACHMENT_TEXT,
   SAMPLE_REQUEST_TEXT,
 } from '../data/sampleAuditData';
-import { analyzeClientRequest } from '../utils/analyzeRequest';
 import {
   buildBriefMarkdown,
-  exportBriefAsDocx,
-  exportBriefAsMarkdown,
-  exportBriefAsPdf,
+  downloadDocx,
+  downloadMarkdown,
+  downloadPdf,
 } from '../utils/exportBrief';
 
 const MAX_FILE_BYTES = 3 * 1024 * 1024; // 3.0 MB strict memory cap
-const ALLOWED_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'pdf'];
+const ALLOWED_MIME_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'application/pdf',
+]);
+
+const EXTENSION_TO_MIME = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+};
 
 const AUDIT_FILTERS = ['All', 'Confirmed', 'Unclear', 'Missing'];
 
@@ -48,106 +64,156 @@ function getStatusBadgeClasses(status) {
 }
 
 /**
- * Interactive Split-Screen Review Workspace ([ 01 ] // LIVE WORKSPACE).
- * Left pane (5 cols): raw client source input + in-memory attachment dropzone.
- * Right pane (7 cols): Requirement Audit, Editable Brief & Checklist, Client Questions.
+ * Converts a File object into { name, mimeType, base64Data, sizeKb } purely in
+ * browser memory via FileReader (zero disk persistence).
  */
-export default function Workspace({ apiKey }) {
+function readFileAsBase64Payload(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const commaIndex = dataUrl.indexOf(',');
+      const base64Data = commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
+      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const mimeType = file.type || EXTENSION_TO_MIME[ext] || '';
+
+      resolve({
+        name: file.name,
+        mimeType,
+        base64Data,
+        sizeKb: (file.size / 1024).toFixed(1),
+      });
+    };
+    reader.onerror = () => {
+      reject(new Error('Failed to read attachment into memory.'));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Normalizes checklist rows from /api/analyze so each row tracks a UI `done` state.
+ */
+function hydrateChecklist(items = []) {
+  return items.map((item, idx) => ({
+    id: item.id || `chk-${idx + 1}`,
+    task: item.task || 'To be confirmed',
+    status: item.status === 'Confirmed' ? 'Confirmed' : 'To be confirmed',
+    sourceQuote: item.sourceQuote || '',
+    autoDowngraded: Boolean(item.autoDowngraded),
+    done: typeof item.done === 'boolean' ? item.done : item.status === 'Confirmed',
+  }));
+}
+
+/**
+ * Interactive Split-Screen Review Workspace ([ 01 ] // LIVE WORKSPACE).
+ * Left pane (5 cols): raw client source input + FileReader base64 attachment dropzone.
+ * Right pane (7 cols): live /api/analyze Requirement Audit, inline Editable Brief & Checklist,
+ * zero-token .DOCX/.PDF/.MD exports, and plain-text Client Questions.
+ */
+export default function Workspace({ apiKey, onOpenApiKeyModal }) {
   // Source input state pre-populated with the realistic organic coffee brand sample
   const [requestText, setRequestText] = useState(SAMPLE_REQUEST_TEXT);
 
-  // In-memory attachment state (1 file max, <= 3.0 MB, never persisted)
+  // In-memory attachment state (1 file max, <= 3.0 MB, encoded via FileReader)
   const [attachment, setAttachment] = useState(null);
-  const [attachmentError, setAttachmentError] = useState('');
   const [extractedText, setExtractedText] = useState(SAMPLE_EXTRACTED_ATTACHMENT_TEXT);
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Structured review output state pre-populated for immediate usability
-  const [auditData, setAuditData] = useState(() => structuredClone(SAMPLE_AUDIT_RESULT));
+  // Live serverless analysis state pre-populated with realistic sample data
+  const [auditResult, setAuditResult] = useState(() => structuredClone(SAMPLE_API_RESPONSE.analysis));
+  const [verificationStats, setVerificationStats] = useState(
+    () => structuredClone(SAMPLE_API_RESPONSE.verificationStats)
+  );
   const [activeTab, setActiveTab] = useState('audit');
   const [statusFilter, setStatusFilter] = useState('All');
 
-  // Editable brief & checklist state synchronized with current audit output
-  const [briefFields, setBriefFields] = useState(() => structuredClone(SAMPLE_AUDIT_RESULT.briefFields));
-  const [checklist, setChecklist] = useState(() => structuredClone(SAMPLE_AUDIT_RESULT.checklist));
+  // Inline-editable briefDraft & checklist state synchronized after every scan
+  const [briefDraft, setBriefDraft] = useState(
+    () => structuredClone(SAMPLE_API_RESPONSE.analysis.briefDraft)
+  );
+  const [checklist, setChecklist] = useState(() =>
+    hydrateChecklist(SAMPLE_API_RESPONSE.analysis.checklist)
+  );
+  const [newChecklistTask, setNewChecklistTask] = useState('');
 
-  // Transient UI feedback states for clipboard copies and scan transitions
+  // Loading, error banner, and copy/export toast feedback states
+  const [isScanning, setIsScanning] = useState(false);
+  const [apiError, setApiError] = useState(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [copiedQuestions, setCopiedQuestions] = useState(false);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [lastScannedNote, setLastScannedNote] = useState('PRE-LOADED SAMPLE VERIFIED');
 
   const fileInputRef = useRef(null);
 
   /**
-   * Loads the curated vague coffee request and resets structured panes to sample output.
+   * Restores the curated coffee brand sample and clears active API errors.
    */
   const handleLoadSample = () => {
     setRequestText(SAMPLE_REQUEST_TEXT);
     setAttachment(null);
-    setAttachmentError('');
     setExtractedText(SAMPLE_EXTRACTED_ATTACHMENT_TEXT);
-    const freshSample = structuredClone(SAMPLE_AUDIT_RESULT);
-    setAuditData(freshSample);
-    setBriefFields(freshSample.briefFields);
-    setChecklist(freshSample.checklist);
+    setApiError(null);
+
+    const freshSample = structuredClone(SAMPLE_API_RESPONSE);
+    setAuditResult(freshSample.analysis);
+    setVerificationStats(freshSample.verificationStats);
+    setBriefDraft(freshSample.analysis.briefDraft);
+    setChecklist(hydrateChecklist(freshSample.analysis.checklist));
     setStatusFilter('All');
     setActiveTab('audit');
     setLastScannedNote('SAMPLE REQUEST LOADED & VERIFIED');
   };
 
   /**
-   * Validates and reads a single uploaded attachment strictly in browser memory.
+   * Validates and encodes a single uploaded attachment (<= 3.0 MB) via FileReader.
    */
-  const processAttachmentFile = async (file) => {
-    setAttachmentError('');
+  const handleAttachmentFile = async (file) => {
+    setApiError(null);
     if (!file) return;
 
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      setAttachmentError('Unsupported format. Upload only PNG, JPG, WEBP, or PDF.');
+    const inferredMime = file.type || EXTENSION_TO_MIME[ext] || '';
+
+    if (!ALLOWED_MIME_TYPES.has(inferredMime)) {
+      setApiError({
+        message: 'Unsupported file format. Upload only PNG, JPG, WEBP, or PDF.',
+        code: 'UNSUPPORTED_MIME_TYPE',
+        showByokPrompt: false,
+      });
       return;
     }
 
     if (file.size > MAX_FILE_BYTES) {
-      setAttachmentError('File exceeds 3.0 MB limit. Compress or trim to 1 file under 3.0 MB.');
+      setApiError({
+        message: 'Attachment exceeds 3.0 MB limit. Upload 1 file under 3.0 MB.',
+        code: 'ATTACHMENT_TOO_LARGE',
+        showByokPrompt: false,
+      });
       return;
     }
 
-    // Read attachment bytes in volatile memory only (no storage persistence)
-    const sizeKb = (file.size / 1024).toFixed(1);
-    let previewText = '';
-
-    if (ext === 'pdf') {
-      try {
-        const buffer = await file.arrayBuffer();
-        const raw = new TextDecoder('latin1').decode(buffer);
-        // Extract readable ASCII text runs from uncompressed PDF segments for preview
-        const asciiRuns = raw.match(/[A-Za-z0-9.,;:'"!?()/%-\s]{16,}/g) || [];
-        const cleaned = asciiRuns
-          .map((chunk) => chunk.replace(/\s+/g, ' ').trim())
-          .filter((chunk) => !chunk.startsWith('endobj') && !chunk.includes('FlateDecode'))
-          .slice(0, 6)
-          .join(' ');
-        previewText = cleaned
-          ? `[IN-MEMORY PDF EXTRACT · ${file.name} · ${sizeKb} KB]\n${cleaned}`
-          : `[IN-MEMORY PDF BUFFER · ${file.name} · ${sizeKb} KB]\nBinary/compressed PDF loaded in volatile memory. Connect Gemini multimodal scan in Phase 3 for full OCR extraction.`;
-      } catch {
-        previewText = `[IN-MEMORY PDF BUFFER · ${file.name} · ${sizeKb} KB] Ready for multimodal scan.`;
-      }
-    } else {
-      previewText = `[IN-MEMORY IMAGE BUFFER · ${file.name} · ${file.type || ext.toUpperCase()} · ${sizeKb} KB]\nImage held in volatile memory only (zero disk/cloud storage). Ready for multimodal vision extraction.`;
+    try {
+      const payload = await readFileAsBase64Payload(file);
+      setAttachment(payload);
+      setExtractedText(
+        `[READY IN MEMORY · ${payload.name} · ${payload.sizeKb} KB]\nClick "ANALYZE & VERIFY BRIEF →" to extract and verify attachment text via /api/analyze.`
+      );
+      setIsDrawerOpen(true);
+    } catch (err) {
+      setApiError({
+        message: err.message || 'Unable to read file in browser memory.',
+        code: 'FILE_READER_ERROR',
+        showByokPrompt: false,
+      });
     }
-
-    setAttachment({ name: file.name, sizeKb, ext: ext.toUpperCase() });
-    setExtractedText(previewText);
-    setIsDrawerOpen(true);
   };
 
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
-    processAttachmentFile(file);
+    handleAttachmentFile(file);
     e.target.value = '';
   };
 
@@ -155,63 +221,241 @@ export default function Workspace({ apiKey }) {
     e.preventDefault();
     setIsDragging(false);
     const file = e.dataTransfer.files?.[0];
-    processAttachmentFile(file);
+    handleAttachmentFile(file);
   };
 
   const handleClearAttachment = () => {
     setAttachment(null);
-    setAttachmentError('');
     setExtractedText(SAMPLE_EXTRACTED_ATTACHMENT_TEXT);
   };
 
   /**
-   * Executes the No-Guess verification pipeline on the current source request + attachment.
+   * Sends requestText + optional FileReader attachment payload to POST /api/analyze,
+   * forwarding the user's in-memory BYOK key via x-gemini-api-key header when present.
    */
-  const handleAnalyze = () => {
+  const handleAnalyze = async () => {
     if (!requestText.trim() && !attachment) {
-      setAttachmentError('Paste a client request or attach a file before scanning.');
+      setApiError({
+        message: 'Paste a client request or attach a file before scanning.',
+        code: 'EMPTY_REQUEST',
+        showByokPrompt: false,
+      });
       return;
     }
 
-    setIsAnalyzing(true);
-    setAttachmentError('');
+    setIsScanning(true);
+    setApiError(null);
 
-    // Brief visual scan beat so users perceive re-verification of quotes
-    setTimeout(() => {
-      const attachmentForScan = attachment ? extractedText : '';
-      const result = analyzeClientRequest(requestText, attachmentForScan);
-      setAuditData(result);
-      setBriefFields(result.briefFields);
-      setChecklist(result.checklist);
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+      };
+
+      // Forward user's in-memory BYOK key directly to serverless proxy without storing it
+      if (apiKey && apiKey.trim()) {
+        headers['x-gemini-api-key'] = apiKey.trim();
+      }
+
+      const payload = {
+        requestText: requestText.trim(),
+        attachment: attachment
+          ? {
+              name: attachment.name,
+              mimeType: attachment.mimeType,
+              base64Data: attachment.base64Data,
+            }
+          : null,
+      };
+
+      const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json().catch(() => null);
+
+      if (!response.ok) {
+        const errorCode = data?.code || `HTTP_${response.status}`;
+        const shouldSuggestByok =
+          response.status === 429 ||
+          response.status === 401 ||
+          response.status === 403 ||
+          errorCode.includes('QUOTA') ||
+          errorCode.includes('API_KEY');
+
+        setApiError({
+          message:
+            data?.error ||
+            `Server returned ${response.status}. Verify backend environment or supply your own Gemini API key.`,
+          code: errorCode,
+          showByokPrompt: shouldSuggestByok,
+        });
+        return;
+      }
+
+      if (!data?.analysis) {
+        setApiError({
+          message: 'Serverless function returned an unexpected empty response.',
+          code: 'INVALID_API_RESPONSE',
+          showByokPrompt: false,
+        });
+        return;
+      }
+
+      // Sync verified audit results, extracted attachment text, and inline brief editor
+      setAuditResult(data.analysis);
+      setVerificationStats(
+        data.verificationStats || { totalQuoted: 0, verifiedCount: 0, downgradedCount: 0 }
+      );
+      setBriefDraft(structuredClone(data.analysis.briefDraft));
+      setChecklist(hydrateChecklist(data.analysis.checklist));
       setStatusFilter('All');
-      setIsAnalyzing(false);
-      setLastScannedNote(`VERIFIED AT ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-    }, 260);
+
+      if (data.extractedAttachmentText) {
+        setExtractedText(data.extractedAttachmentText);
+        setIsDrawerOpen(true);
+      } else if (!attachment) {
+        setExtractedText(SAMPLE_EXTRACTED_ATTACHMENT_TEXT);
+      }
+
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const keyTag = data.keySource === 'user' ? 'BYOK' : 'DEMO KEY';
+      setLastScannedNote(`LIVE SCAN (${keyTag}) · ${timeStr}`);
+    } catch (err) {
+      setApiError({
+        message:
+          err?.message ||
+          'Network error reaching /api/analyze. In local Vite dev, run with `vercel dev` or deploy to Vercel.',
+        code: 'NETWORK_ERROR',
+        showByokPrompt: true,
+      });
+    } finally {
+      setIsScanning(false);
+    }
   };
 
   /**
-   * Updates a single inline-editable brief field.
+   * Inline brief editing handlers.
    */
-  const handleFieldChange = (fieldKey, value) => {
-    setBriefFields((prev) => ({ ...prev, [fieldKey]: value }));
+  const handleBriefScalarChange = (fieldKey, value) => {
+    setBriefDraft((prev) => ({ ...prev, [fieldKey]: value }));
+  };
+
+  const handleBriefListChange = (listKey, index, value) => {
+    setBriefDraft((prev) => {
+      const updated = [...(prev[listKey] || [])];
+      updated[index] = value;
+      return { ...prev, [listKey]: updated };
+    });
+  };
+
+  const handleAddBriefListItem = (listKey) => {
+    setBriefDraft((prev) => ({
+      ...prev,
+      [listKey]: [...(prev[listKey] || []), 'To be confirmed'],
+    }));
+  };
+
+  const handleRemoveBriefListItem = (listKey, index) => {
+    setBriefDraft((prev) => ({
+      ...prev,
+      [listKey]: (prev[listKey] || []).filter((_, i) => i !== index),
+    }));
   };
 
   /**
-   * Toggles completion state of a deliverables checklist item.
+   * Resets blank or unresolved brief fields strictly back to "To be confirmed".
    */
-  const handleToggleChecklist = (id) => {
+  const handleResetUnresolvedFields = () => {
+    setBriefDraft((prev) => {
+      const normalizeField = (val) => {
+        const trimmed = String(val || '').trim();
+        if (!trimmed || trimmed.toLowerCase().includes('tbd')) {
+          return 'To be confirmed';
+        }
+        return trimmed;
+      };
+
+      return {
+        ...prev,
+        projectTitle: normalizeField(prev.projectTitle),
+        summary: normalizeField(prev.summary),
+        constraints: normalizeField(prev.constraints),
+        timeline: normalizeField(prev.timeline),
+        responsibilities: normalizeField(prev.responsibilities),
+        confirmedDeliverables:
+          prev.confirmedDeliverables?.length > 0
+            ? prev.confirmedDeliverables.map((d) => normalizeField(d))
+            : ['To be confirmed'],
+        confirmedFeatures:
+          prev.confirmedFeatures?.length > 0
+            ? prev.confirmedFeatures.map((f) => normalizeField(f))
+            : ['To be confirmed'],
+      };
+    });
+
+    setChecklist((prev) =>
+      prev.map((item) =>
+        item.done
+          ? item
+          : {
+              ...item,
+              status: 'To be confirmed',
+            }
+      )
+    );
+  };
+
+  /**
+   * Inline checklist handlers: toggle completion, edit task text, toggle Confirmed status, add item.
+   */
+  const handleToggleChecklistDone = (id) => {
     setChecklist((prev) =>
       prev.map((item) => (item.id === id ? { ...item, done: !item.done } : item))
     );
   };
 
-  /**
-   * Copies the structured Markdown brief to the user's clipboard.
-   */
+  const handleEditChecklistTask = (id, task) => {
+    setChecklist((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, task } : item))
+    );
+  };
+
+  const handleToggleChecklistStatus = (id) => {
+    setChecklist((prev) =>
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              status: item.status === 'Confirmed' ? 'To be confirmed' : 'Confirmed',
+            }
+          : item
+      )
+    );
+  };
+
+  const handleAddChecklistItem = (e) => {
+    e.preventDefault();
+    const trimmed = newChecklistTask.trim();
+    if (!trimmed) return;
+    setChecklist((prev) => [
+      ...prev,
+      {
+        id: `chk-custom-${Date.now()}`,
+        task: trimmed,
+        status: 'To be confirmed',
+        sourceQuote: '',
+        done: false,
+      },
+    ]);
+    setNewChecklistTask('');
+  };
+
   const handleCopyBrief = async () => {
-    const text = buildBriefMarkdown(briefFields, checklist);
+    const markdown = buildBriefMarkdown(briefDraft, checklist);
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(markdown);
       setCopiedBrief(true);
       setTimeout(() => setCopiedBrief(false), 1800);
     } catch {
@@ -219,34 +463,51 @@ export default function Workspace({ apiKey }) {
     }
   };
 
-  /**
-   * Copies prioritised client clarification questions as clean plain text.
-   */
+  const handleDownloadDocx = async () => {
+    setIsExportingDocx(true);
+    try {
+      await downloadDocx(briefDraft, checklist);
+    } finally {
+      setIsExportingDocx(false);
+    }
+  };
+
   const handleCopyQuestions = async () => {
-    const plainText = auditData.clientQuestions
-      .map((item, index) => `${index + 1}. [${item.priority}] ${item.question}`)
+    const questions = auditResult.clientQuestions || [];
+    const plainText = questions
+      .map((item, idx) => `${idx + 1}. [${item.priority}] ${item.question}`)
       .join('\n\n');
     try {
       await navigator.clipboard.writeText(plainText);
       setCopiedQuestions(true);
-      setTimeout(() => setCopiedQuestions(false), 1800);
+      setTimeout(() => setCopiedQuestions(false), 2000);
     } catch {
       setCopiedQuestions(false);
     }
   };
 
-  // Filtered audit cards for Requirement Audit tab
-  const filteredAuditItems =
+  // Requirements list filtering
+  const requirements = auditResult.requirements || [];
+  const filteredRequirements =
     statusFilter === 'All'
-      ? auditData.auditItems
-      : auditData.auditItems.filter((item) => item.status === statusFilter);
+      ? requirements
+      : requirements.filter((item) => item.status === statusFilter);
 
   const counts = {
-    All: auditData.auditItems.length,
-    Confirmed: auditData.auditItems.filter((i) => i.status === 'Confirmed').length,
-    Unclear: auditData.auditItems.filter((i) => i.status === 'Unclear').length,
-    Missing: auditData.auditItems.filter((i) => i.status === 'Missing').length,
+    All: requirements.length,
+    Confirmed: requirements.filter((i) => i.status === 'Confirmed').length,
+    Unclear: requirements.filter((i) => i.status === 'Unclear').length,
+    Missing: requirements.filter((i) => i.status === 'Missing').length,
   };
+
+  // Dynamic No-Guess Guarantee badge computed from backend verificationStats
+  const downgradedCount = Number(verificationStats?.downgradedCount || 0);
+  const guaranteeBadgeText =
+    downgradedCount > 0
+      ? `NO-GUESS GUARANTEE: ${downgradedCount} AUTO-DOWNGRADED TO UNCLEAR`
+      : 'NO-GUESS GUARANTEE: 100% QUOTES VERIFIED';
+
+  const hasPersonalKey = Boolean(apiKey && apiKey.trim());
 
   return (
     <section
@@ -254,7 +515,7 @@ export default function Workspace({ apiKey }) {
       className="border-b-[1.5px] border-[#142139] bg-[#F1EDE3] py-16 sm:py-20"
     >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        {/* Section Heading */}
+        {/* Section Heading & Dynamic BYOK Status Strip */}
         <div className="mb-8 flex flex-col justify-between gap-4 border-b-[1.5px] border-[#142139] pb-6 md:flex-row md:items-end">
           <div>
             <span className="font-mono-tech text-xs font-bold tracking-[0.12em] text-[#E91C25]">
@@ -265,15 +526,29 @@ export default function Workspace({ apiKey }) {
             </h2>
           </div>
 
-          {/* Top Status Bar: Guest Mode & Zero Data Stored */}
+          {/* Interactive Top Status Strip */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139]">
-              <Sparkles className="h-3.5 w-3.5" />
-              {apiKey ? 'PERSONAL BYOK SESSION' : 'GUEST MODE ACTIVE'}
-            </span>
+            <button
+              type="button"
+              onClick={onOpenApiKeyModal}
+              className={`inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] transition-colors ${
+                hasPersonalKey
+                  ? 'bg-[#D4E96F] hover:bg-[#FFFFFF]'
+                  : 'bg-[#F0A0B0] hover:bg-[#D4E96F]'
+              }`}
+              title="Click to configure your in-memory Gemini API key"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+              <span>
+                {hasPersonalKey
+                  ? 'USING PERSONAL GEMINI KEY (ACTIVE)'
+                  : 'USING SHARED DEMO KEY (MAY RATE-LIMIT)'}
+              </span>
+            </button>
+
             <span className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#F1EDE3]">
               <Lock className="h-3.5 w-3.5 text-[#D4E96F]" />
-              {apiKey ? 'BYOK IN MEMORY (ZERO DATA STORED)' : 'SHARED DEMO KEY (ZERO DATA STORED)'}
+              ZERO DATA STORED
             </span>
           </div>
         </div>
@@ -369,11 +644,12 @@ export default function Workspace({ apiKey }) {
                 </span>
               </div>
 
-              {/* Active Attachment Pill or Validation Error */}
+              {/* Active Attachment Pill */}
               {attachment && (
                 <div className="mt-2 flex items-center justify-between rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-2 text-xs text-[#142139]">
                   <span className="truncate font-mono-tech text-[11px] font-bold">
-                    {attachment.ext} · {attachment.name} ({attachment.sizeKb} KB)
+                    {attachment.mimeType.split('/')[1]?.toUpperCase()} · {attachment.name} (
+                    {attachment.sizeKb} KB)
                   </span>
                   <button
                     type="button"
@@ -385,13 +661,39 @@ export default function Workspace({ apiKey }) {
                   </button>
                 </div>
               )}
-
-              {attachmentError && (
-                <div className="mt-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] px-3 py-2 font-mono-tech text-[11px] font-bold text-[#FFFFFF]">
-                  {attachmentError}
-                </div>
-              )}
             </div>
+
+            {/* Honest API / Validation Error Banner with Quick BYOK Button */}
+            {apiError && (
+              <div
+                role="alert"
+                className="mt-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] p-3.5 text-[#FFFFFF]"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-start gap-2">
+                    <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+                    <div>
+                      <p className="font-mono-tech text-[11px] font-bold tracking-[0.06em]">
+                        SCAN BLOCKED // {apiError.code}
+                      </p>
+                      <p className="mt-1 text-xs leading-relaxed text-[#FFFFFF]/95">
+                        {apiError.message}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                {apiError.showByokPrompt && (
+                  <button
+                    type="button"
+                    onClick={onOpenApiKeyModal}
+                    className="mt-3 inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-1.5 font-mono-tech text-[11px] font-bold text-[#142139] hover:bg-[#FFFFFF]"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Add Your Own Key
+                  </button>
+                )}
+              </div>
+            )}
 
             {/* Collapsible Extracted Attachment Text Preview Drawer */}
             <div className="mt-4 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3]">
@@ -416,7 +718,7 @@ export default function Workspace({ apiKey }) {
                     transition={{ duration: 0.18 }}
                     className="overflow-hidden border-t-[1.5px] border-[#142139] bg-[#FFFFFF]"
                   >
-                    <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap p-3 font-mono-tech text-[11px] normal-case leading-relaxed text-[#142139]/85">
+                    <pre className="max-h-40 overflow-y-auto whitespace-pre-wrap p-3 font-mono-tech text-[11px] normal-case leading-relaxed text-[#142139]/85">
                       {extractedText}
                     </pre>
                   </motion.div>
@@ -424,24 +726,35 @@ export default function Workspace({ apiKey }) {
               </AnimatePresence>
             </div>
 
-            {/* Primary Red Action Button */}
+            {/* Primary Red Action Button with Crisp Editorial Loading State */}
             <button
               type="button"
               onClick={handleAnalyze}
-              disabled={isAnalyzing}
-              className="brutal-btn mt-5 flex w-full items-center justify-center gap-2 bg-[#E91C25] px-5 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] disabled:opacity-70 sm:text-sm"
+              disabled={isScanning}
+              className="brutal-btn mt-5 flex w-full items-center justify-center gap-2 bg-[#E91C25] px-5 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] disabled:cursor-wait disabled:opacity-90 sm:text-sm"
             >
-              <span>{isAnalyzing ? 'VERIFYING QUOTES...' : 'ANALYZE & VERIFY BRIEF →'}</span>
+              {isScanning ? (
+                <>
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>SCANNING SOURCE · VERIFYING QUOTES...</span>
+                </>
+              ) : (
+                <span>ANALYZE &amp; VERIFY BRIEF →</span>
+              )}
             </button>
           </div>
 
           {/* RIGHT PANE: STRUCTURED REVIEW (7 cols) */}
           <div className="brutal-border brutal-shadow flex flex-col rounded-[4px] bg-[#FFFFFF] p-5 sm:p-6 lg:col-span-7">
-            {/* Top Lime Pill + Scan Timestamp */}
+            {/* Dynamic Top NO-GUESS GUARANTEE Pill + Scan Timestamp */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b-[1.5px] border-[#142139] pb-4">
-              <span className="inline-flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-1 font-mono-tech text-[11px] font-bold tracking-[0.08em] text-[#142139]">
+              <span
+                className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] ${
+                  downgradedCount > 0 ? 'bg-[#F0A0B0]' : 'bg-[#D4E96F]'
+                }`}
+              >
                 <ShieldCheck className="h-3.5 w-3.5" />
-                NO-GUESS GUARANTEE: {auditData.verifiedQuotesRatio}
+                {guaranteeBadgeText}
               </span>
               <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]/75">
                 {lastScannedNote}
@@ -450,9 +763,11 @@ export default function Workspace({ apiKey }) {
 
             {/* Verdict Summary Strip */}
             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-4 py-2.5 text-[#F1EDE3]">
-              <span className="font-syne text-sm tracking-wide">{auditData.projectTitle}</span>
+              <span className="font-syne text-sm tracking-wide">
+                {briefDraft.projectTitle || 'To be confirmed'}
+              </span>
               <span className="font-mono-tech text-[11px] font-bold text-[#D4E96F]">
-                {auditData.verdictSummary}
+                {counts.Confirmed} CONFIRMED · {counts.Unclear} UNCLEAR · {counts.Missing} MISSING
               </span>
             </div>
 
@@ -491,26 +806,24 @@ export default function Workspace({ apiKey }) {
             {activeTab === 'audit' && (
               <div className="mt-5 space-y-5">
                 {/* Filter Pills */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {AUDIT_FILTERS.map((filter) => {
-                      const active = statusFilter === filter;
-                      return (
-                        <button
-                          key={filter}
-                          type="button"
-                          onClick={() => setStatusFilter(filter)}
-                          className={`rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1 font-mono-tech text-[11px] font-bold transition-colors ${
-                            active
-                              ? 'bg-[#142139] text-[#FFFFFF]'
-                              : 'bg-[#F1EDE3] text-[#142139] hover:bg-[#D4E96F]'
-                          }`}
-                        >
-                          {filter} ({counts[filter]})
-                        </button>
-                      );
-                    })}
-                  </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {AUDIT_FILTERS.map((filter) => {
+                    const active = statusFilter === filter;
+                    return (
+                      <button
+                        key={filter}
+                        type="button"
+                        onClick={() => setStatusFilter(filter)}
+                        className={`rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1 font-mono-tech text-[11px] font-bold transition-colors ${
+                          active
+                            ? 'bg-[#142139] text-[#FFFFFF]'
+                            : 'bg-[#F1EDE3] text-[#142139] hover:bg-[#D4E96F]'
+                        }`}
+                      >
+                        {filter} ({counts[filter]})
+                      </button>
+                    );
+                  })}
                 </div>
 
                 {/* Vague Terms & Open Decisions Box */}
@@ -519,32 +832,58 @@ export default function Workspace({ apiKey }) {
                     <AlertTriangle className="h-4 w-4 text-[#E91C25]" />
                     <span>Vague Terms &amp; Open Decisions</span>
                   </div>
-                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {auditData.vagueTerms.map((item, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-2.5 text-xs text-[#142139]"
-                      >
-                        <span className="inline-block rounded-[2px] border border-[#142139] bg-[#F0A0B0] px-1.5 py-0.5 font-mono-tech text-[11px] font-bold">
-                          {item.term}
-                        </span>
-                        <p className="mt-1.5 leading-snug text-[#142139]/85">{item.issue}</p>
-                      </div>
-                    ))}
-                  </div>
+
+                  {auditResult.vagueTerms?.length > 0 && (
+                    <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      {auditResult.vagueTerms.map((item, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-2.5 text-xs text-[#142139]"
+                        >
+                          <span className="inline-block rounded-[2px] border border-[#142139] bg-[#F0A0B0] px-1.5 py-0.5 font-mono-tech text-[11px] font-bold">
+                            {item.term}
+                          </span>
+                          <p className="mt-1.5 leading-snug text-[#142139]/85">{item.whyVague}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {auditResult.openDecisions?.length > 0 && (
+                    <div className="mt-3 space-y-1.5 border-t-[1.5px] border-[#142139]/25 pt-3">
+                      {auditResult.openDecisions.map((od, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-start justify-between gap-2 rounded-[2px] border border-[#142139] bg-[#F1EDE3] px-2.5 py-1.5 text-xs text-[#142139]"
+                        >
+                          <span>{od.decision}</span>
+                          <span className="shrink-0 rounded-[2px] border border-[#142139] bg-[#FFFFFF] px-1.5 py-0.5 font-mono-tech text-[10px] font-bold">
+                            {od.impact}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 {/* Audit Cards across Deliverables, Features, Constraints, Dates, Responsibilities */}
                 <div className="grid max-h-[500px] grid-cols-1 gap-3 overflow-y-auto pr-1">
-                  {filteredAuditItems.map((item) => (
+                  {filteredRequirements.map((item) => (
                     <div
                       key={item.id}
                       className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-4"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2 py-0.5 font-mono-tech text-[10px] font-bold tracking-[0.08em] text-[#142139]">
-                          {item.category}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2 py-0.5 font-mono-tech text-[10px] font-bold tracking-[0.08em] text-[#142139]">
+                            {item.category}
+                          </span>
+                          {item.autoDowngraded && (
+                            <span className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] px-2 py-0.5 font-mono-tech text-[10px] font-bold text-[#FFFFFF]">
+                              AUTO-DOWNGRADED
+                            </span>
+                          )}
+                        </div>
                         <span
                           className={`rounded-[2px] border-[1.5px] border-[#142139] px-2.5 py-0.5 font-mono-tech text-[10px] font-bold tracking-[0.08em] ${getStatusBadgeClasses(
                             item.status
@@ -556,14 +895,16 @@ export default function Workspace({ apiKey }) {
 
                       <h3 className="mt-2.5 text-sm font-semibold text-[#142139]">{item.title}</h3>
                       <p className="mt-1 text-xs leading-relaxed text-[#142139]/85">
-                        {item.summary}
+                        {item.rationale}
                       </p>
 
                       {/* Verbatim Quote Box */}
                       <div className="mt-3 flex items-start gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-3 py-2 text-xs text-[#142139]">
                         <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E91C25]" />
                         <span className="font-mono-tech text-[11px] normal-case leading-snug">
-                          {item.quote}
+                          {item.exactQuote
+                            ? `"${item.exactQuote}"`
+                            : 'NO VERBATIM QUOTE IN SOURCE — FLAGGED AS MISSING'}
                         </span>
                       </div>
                     </div>
@@ -572,7 +913,7 @@ export default function Workspace({ apiKey }) {
               </div>
             )}
 
-            {/* TAB 2: EDITABLE BRIEF & CHECKLIST */}
+            {/* TAB 2: INLINE EDITABLE BRIEF & CHECKLIST */}
             {activeTab === 'brief' && (
               <div className="mt-5 space-y-5">
                 {/* Inline-Editable Verified Brief Fields */}
@@ -581,21 +922,46 @@ export default function Workspace({ apiKey }) {
                     <span className="font-mono-tech text-xs font-bold tracking-[0.06em] text-[#142139]">
                       INLINE-EDITABLE VERIFIED BRIEF
                     </span>
-                    <span className="font-mono-tech text-[10px] font-bold text-[#E91C25]">
-                      UNRESOLVED = &quot;To be confirmed&quot;
-                    </span>
+                    <button
+                      type="button"
+                      onClick={handleResetUnresolvedFields}
+                      className="inline-flex items-center gap-1 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-1 font-mono-tech text-[10px] font-bold text-[#142139] hover:bg-[#F0A0B0]"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      RESET UNRESOLVED TO &quot;To be confirmed&quot;
+                    </button>
                   </div>
 
                   <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="sm:col-span-2">
+                      <label className="block font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
+                        Project Title
+                      </label>
+                      <input
+                        type="text"
+                        value={briefDraft.projectTitle || ''}
+                        onChange={(e) => handleBriefScalarChange('projectTitle', e.target.value)}
+                        className="mt-1 w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-2 text-xs font-semibold text-[#142139] focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
+                        Verified Summary
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={briefDraft.summary || ''}
+                        onChange={(e) => handleBriefScalarChange('summary', e.target.value)}
+                        className="mt-1 w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-2 text-xs text-[#142139] focus:outline-none"
+                      />
+                    </div>
+
                     {[
-                      ['projectName', 'Project Name'],
-                      ['targetLaunchDate', 'Target Launch Date'],
-                      ['budgetAndPlatform', 'Budget & Platform'],
-                      ['designDirection', 'Design Direction'],
-                      ['storePaymentAndShipping', 'Store, Payment & Shipping'],
-                      ['contentAndAssetOwner', 'Content & Asset Owner'],
+                      ['timeline', 'Timeline'],
+                      ['constraints', 'Constraints & Budget'],
                     ].map(([key, label]) => {
-                      const val = briefFields[key] || '';
+                      const val = briefDraft[key] || '';
                       const isUnconfirmed = val.toLowerCase().includes('to be confirmed');
                       return (
                         <div key={key}>
@@ -605,7 +971,7 @@ export default function Workspace({ apiKey }) {
                           <input
                             type="text"
                             value={val}
-                            onChange={(e) => handleFieldChange(key, e.target.value)}
+                            onChange={(e) => handleBriefScalarChange(key, e.target.value)}
                             className={`mt-1 w-full rounded-[2px] border-[1.5px] border-[#142139] px-2.5 py-2 text-xs font-medium text-[#142139] focus:outline-none ${
                               isUnconfirmed ? 'bg-[#F0A0B0]/45' : 'bg-[#FFFFFF]'
                             }`}
@@ -616,26 +982,96 @@ export default function Workspace({ apiKey }) {
 
                     <div className="sm:col-span-2">
                       <label className="block font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
-                        Client Objective (Verbatim-Grounded)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={briefFields.clientObjective}
-                        onChange={(e) => handleFieldChange('clientObjective', e.target.value)}
-                        className="mt-1 w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-2 text-xs text-[#142139] focus:outline-none"
-                      />
-                    </div>
-
-                    <div className="sm:col-span-2">
-                      <label className="block font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
-                        Acceptance Criteria
+                        Responsibilities &amp; Asset Ownership
                       </label>
                       <input
                         type="text"
-                        value={briefFields.acceptanceCriteria}
-                        onChange={(e) => handleFieldChange('acceptanceCriteria', e.target.value)}
-                        className="mt-1 w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-2 text-xs text-[#142139] focus:outline-none"
+                        value={briefDraft.responsibilities || ''}
+                        onChange={(e) => handleBriefScalarChange('responsibilities', e.target.value)}
+                        className={`mt-1 w-full rounded-[2px] border-[1.5px] border-[#142139] px-2.5 py-2 text-xs font-medium text-[#142139] focus:outline-none ${
+                          (briefDraft.responsibilities || '').toLowerCase().includes('to be confirmed')
+                            ? 'bg-[#F0A0B0]/45'
+                            : 'bg-[#FFFFFF]'
+                        }`}
                       />
+                    </div>
+
+                    {/* Editable Confirmed Deliverables Array */}
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
+                          Confirmed Deliverables
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddBriefListItem('confirmedDeliverables')}
+                          className="inline-flex items-center gap-0.5 font-mono-tech text-[10px] font-bold text-[#E91C25] hover:underline"
+                        >
+                          <Plus className="h-3 w-3" /> ADD
+                        </button>
+                      </div>
+                      <div className="mt-1.5 space-y-1.5">
+                        {(briefDraft.confirmedDeliverables || []).map((deliv, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={deliv}
+                              onChange={(e) =>
+                                handleBriefListChange('confirmedDeliverables', idx, e.target.value)
+                              }
+                              className="w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#142139] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleRemoveBriefListItem('confirmedDeliverables', idx)
+                              }
+                              className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-1.5 text-[#E91C25] hover:bg-[#F0A0B0]"
+                              aria-label="Remove deliverable"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Editable Confirmed Features Array */}
+                    <div>
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
+                          Confirmed Features
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleAddBriefListItem('confirmedFeatures')}
+                          className="inline-flex items-center gap-0.5 font-mono-tech text-[10px] font-bold text-[#E91C25] hover:underline"
+                        >
+                          <Plus className="h-3 w-3" /> ADD
+                        </button>
+                      </div>
+                      <div className="mt-1.5 space-y-1.5">
+                        {(briefDraft.confirmedFeatures || []).map((feat, idx) => (
+                          <div key={idx} className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={feat}
+                              onChange={(e) =>
+                                handleBriefListChange('confirmedFeatures', idx, e.target.value)
+                              }
+                              className="w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#142139] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveBriefListItem('confirmedFeatures', idx)}
+                              className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-1.5 text-[#E91C25] hover:bg-[#F0A0B0]"
+                              aria-label="Remove feature"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -653,42 +1089,62 @@ export default function Workspace({ apiKey }) {
 
                   <ul className="space-y-2">
                     {checklist.map((item) => (
-                      <li key={item.id}>
+                      <li
+                        key={item.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] px-3 py-2"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <button
+                            type="button"
+                            onClick={() => handleToggleChecklistDone(item.id)}
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border-[1.5px] border-[#142139] ${
+                              item.done ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF]'
+                            }`}
+                            aria-label={`Toggle ${item.task}`}
+                          >
+                            {item.done && <Check className="h-3 w-3 text-[#142139]" />}
+                          </button>
+                          <input
+                            type="text"
+                            value={item.task}
+                            onChange={(e) => handleEditChecklistTask(item.id, e.target.value)}
+                            className="w-full min-w-0 bg-transparent text-xs font-medium text-[#142139] focus:bg-[#FFFFFF] focus:px-1.5 focus:py-0.5 focus:outline-none"
+                          />
+                        </div>
                         <button
                           type="button"
-                          onClick={() => handleToggleChecklist(item.id)}
-                          className="flex w-full items-start justify-between gap-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] px-3 py-2.5 text-left transition-colors hover:bg-[#FFFFFF]"
+                          onClick={() => handleToggleChecklistStatus(item.id)}
+                          className={`shrink-0 rounded-[2px] border border-[#142139] px-2 py-0.5 font-mono-tech text-[10px] font-bold ${
+                            item.status === 'Confirmed' ? 'bg-[#D4E96F]' : 'bg-[#F0A0B0]'
+                          }`}
+                          title="Click to toggle Confirmed / To be confirmed"
                         >
-                          <div className="flex items-start gap-2.5">
-                            <span
-                              className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[2px] border-[1.5px] border-[#142139] ${
-                                item.done ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF]'
-                              }`}
-                            >
-                              {item.done && <Check className="h-3 w-3 text-[#142139]" />}
-                            </span>
-                            <span
-                              className={`text-xs font-medium text-[#142139] ${
-                                item.done ? '' : 'opacity-90'
-                              }`}
-                            >
-                              {item.label}
-                            </span>
-                          </div>
-                          <span
-                            className={`shrink-0 rounded-[2px] border border-[#142139] px-2 py-0.5 font-mono-tech text-[10px] font-bold ${
-                              item.status === 'Confirmed' ? 'bg-[#D4E96F]' : 'bg-[#F0A0B0]'
-                            }`}
-                          >
-                            {item.status}
-                          </span>
+                          {item.status}
                         </button>
                       </li>
                     ))}
                   </ul>
+
+                  {/* Add Custom Checklist Item */}
+                  <form onSubmit={handleAddChecklistItem} className="mt-3 flex gap-2">
+                    <input
+                      type="text"
+                      value={newChecklistTask}
+                      onChange={(e) => setNewChecklistTask(e.target.value)}
+                      placeholder="Add checklist deliverable..."
+                      className="w-full rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] px-3 py-2 text-xs text-[#142139] placeholder:text-[#142139]/45 focus:bg-[#FFFFFF] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-3 py-2 font-mono-tech text-[11px] font-bold text-[#FFFFFF] hover:bg-[#E91C25]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      ADD ITEM
+                    </button>
+                  </form>
                 </div>
 
-                {/* Action Bar: Copy Brief + .DOCX, .PDF, .MD Exports */}
+                {/* Action Bar: Copy Brief + Zero-Token Client-Side .DOCX, .PDF, .MD Exports */}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] p-3.5">
                   <button
                     type="button"
@@ -705,19 +1161,20 @@ export default function Workspace({ apiKey }) {
 
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#F1EDE3]/80">
-                      EXPORT:
+                      ZERO-TOKEN EXPORT:
                     </span>
                     <button
                       type="button"
-                      onClick={() => exportBriefAsDocx(briefFields, checklist)}
-                      className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-3 py-1.5 font-mono-tech text-xs font-bold text-[#142139] hover:bg-[#D4E96F]"
+                      onClick={handleDownloadDocx}
+                      disabled={isExportingDocx}
+                      className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-3 py-1.5 font-mono-tech text-xs font-bold text-[#142139] hover:bg-[#D4E96F] disabled:opacity-60"
                     >
                       <Download className="h-3.5 w-3.5" />
-                      .DOCX
+                      {isExportingDocx ? 'BUILDING...' : '.DOCX'}
                     </button>
                     <button
                       type="button"
-                      onClick={() => exportBriefAsPdf(briefFields, checklist)}
+                      onClick={() => downloadPdf(briefDraft, checklist)}
                       className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-3 py-1.5 font-mono-tech text-xs font-bold text-[#142139] hover:bg-[#F0A0B0]"
                     >
                       <Download className="h-3.5 w-3.5" />
@@ -725,7 +1182,7 @@ export default function Workspace({ apiKey }) {
                     </button>
                     <button
                       type="button"
-                      onClick={() => exportBriefAsMarkdown(briefFields, checklist)}
+                      onClick={() => downloadMarkdown(briefDraft, checklist)}
                       className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-1.5 font-mono-tech text-xs font-bold text-[#142139] hover:bg-[#FFFFFF]"
                     >
                       <Download className="h-3.5 w-3.5" />
@@ -736,7 +1193,7 @@ export default function Workspace({ apiKey }) {
               </div>
             )}
 
-            {/* TAB 3: CLIENT QUESTIONS (Plain-text numbered + single Copy button, no download button) */}
+            {/* TAB 3: CLIENT QUESTIONS (Strictly plain-text copy with toast, NO download buttons) */}
             {activeTab === 'questions' && (
               <div className="mt-5 space-y-4">
                 <div className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-4">
@@ -748,14 +1205,14 @@ export default function Workspace({ apiKey }) {
                       </span>
                     </div>
                     <span className="font-mono-tech text-[10px] font-bold text-[#142139]/75">
-                      READY TO PASTE IN EMAIL / SLACK
+                      PLAIN-TEXT EMAIL / SLACK READY
                     </span>
                   </div>
 
                   <ol className="mt-4 space-y-3">
-                    {auditData.clientQuestions.map((item, idx) => (
+                    {(auditResult.clientQuestions || []).map((item, idx) => (
                       <li
-                        key={item.id}
+                        key={`${idx}-${item.priority}`}
                         className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-3.5"
                       >
                         <div className="flex items-center justify-between gap-2">
@@ -775,12 +1232,17 @@ export default function Workspace({ apiKey }) {
                         <p className="mt-2 text-sm leading-relaxed text-[#142139]">
                           {idx + 1}. {item.question}
                         </p>
+                        {item.reason && (
+                          <p className="mt-1.5 font-mono-tech text-[10px] normal-case text-[#142139]/75">
+                            Why ask: {item.reason}
+                          </p>
+                        )}
                       </li>
                     ))}
                   </ol>
                 </div>
 
-                {/* Single Copy Questions as Plain Text button (strictly no download button here) */}
+                {/* Single Copy Questions as Plain Text button + toast confirmation (no download buttons) */}
                 <button
                   type="button"
                   onClick={handleCopyQuestions}
@@ -793,10 +1255,24 @@ export default function Workspace({ apiKey }) {
                   )}
                   <span>
                     {copiedQuestions
-                      ? 'COPIED PLAIN-TEXT QUESTIONS'
+                      ? 'COPIED PLAIN-TEXT QUESTIONS TO CLIPBOARD'
                       : 'Copy Questions as Plain Text'}
                   </span>
                 </button>
+
+                <AnimatePresence>
+                  {copiedQuestions && (
+                    <motion.div
+                      initial={{ opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      exit={{ opacity: 0, y: 6 }}
+                      className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3.5 py-2 text-center font-mono-tech text-xs font-bold text-[#142139]"
+                      role="status"
+                    >
+                      QUESTIONS COPIED AS PLAIN TEXT — READY TO PASTE
+                    </motion.div>
+                  )}
+                </AnimatePresence>
               </div>
             )}
           </div>
