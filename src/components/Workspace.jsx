@@ -275,26 +275,20 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
         body: JSON.stringify(payload),
       });
 
-      const data = await response.json().catch(() => null);
-
       if (!response.ok) {
-        const errorCode = data?.code || `HTTP_${response.status}`;
-        const shouldSuggestByok =
-          response.status === 429 ||
-          response.status === 401 ||
-          response.status === 403 ||
-          errorCode.includes('QUOTA') ||
-          errorCode.includes('API_KEY');
+        const errData = await response.json().catch(() => ({}));
+        const errorCode = errData?.code || `HTTP_${response.status}`;
 
         setApiError({
-          message:
-            data?.error ||
-            `Server returned ${response.status}. Verify backend environment or supply your own Gemini API key.`,
+          message: errData?.error || `HTTP ${response.status} error from /api/analyze.`,
           code: errorCode,
-          showByokPrompt: shouldSuggestByok,
+          stage: errData?.stage || '',
+          showByokPrompt: true,
         });
         return;
       }
+
+      const data = await response.json().catch(() => null);
 
       if (!data?.analysis) {
         setApiError({
@@ -669,6 +663,28 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                 </span>
               </div>
 
+              {/* Shared Server Key Caution Banner (shown whenever no personal BYOK key is set) */}
+              {!hasPersonalKey && (
+                <div className="mt-2 flex flex-col gap-2 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] px-3 py-2.5 text-[11px] leading-relaxed text-[#142139]">
+                  <div className="flex items-start gap-2">
+                    <KeyRound className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#E91C25]" />
+                    <span>
+                      SHARED SERVER KEY ACTIVE — Server API keys may be busy or rate-limited. Add
+                      your own Gemini API key for priority, uninterrupted scans.
+                    </span>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      onClick={onOpenApiKeyModal}
+                      className="inline-flex items-center font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#E91C25] underline decoration-[#142139] underline-offset-4 hover:text-[#142139]"
+                    >
+                      ADD OWN KEY →
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Active Attachment Pill */}
               {attachment && (
                 <div className="mt-2 flex items-center justify-between rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-2 text-xs text-[#142139]">
@@ -695,13 +711,14 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
                 className="mt-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] p-3.5 text-[#FFFFFF]"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-start gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
                     <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-                    <div>
-                      <p className="font-mono-tech text-[11px] font-bold tracking-[0.06em]">
+                    <div className="min-w-0">
+                      <p className="break-words font-mono-tech text-[11px] font-bold tracking-[0.06em]">
                         SCAN BLOCKED // {apiError.code}
+                        {apiError.stage ? ` (${apiError.stage})` : ''}
                       </p>
-                      <p className="mt-1 text-xs leading-relaxed text-[#FFFFFF]/95">
+                      <p className="mt-1 break-words text-xs leading-relaxed text-[#FFFFFF]/95">
                         {apiError.message}
                       </p>
                     </div>
