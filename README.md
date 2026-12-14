@@ -64,9 +64,9 @@ Judges can evaluate the complete Round 3 workflow immediately via the **4-Mode A
 │ `api/analyze.js` (Vercel ESM Function) │ │ `api/auth.js` & `api/history.js` │
 │  • Fast 2-key + 3-model failover:      │ │  • Shared `api/_db.js` cache     │
 │    Keys: BYOK -> Primary -> Backup     │ │  • `User` & `Brief` schemas      │
-│    Models: gemini-4-hydrogen ->        │ │  • `bcryptjs` + JWT (`7d`)       │
-│            gemini-3.8-flash ->         │ │  • Auto-seeded Demo Tester       │
-│            gemini-3.5-flash-lite       │ │    (`api/_seedBriefs.js`)       │
+│    Models: gemini-3.5-flash-lite ->  │ │  • `bcryptjs` + JWT (`7d`)       │
+│            gemini-3.1-flash-lite ->  │ │  • Auto-seeded Demo Tester       │
+│            gemini-3.8-flash          │ │    (`api/_seedBriefs.js`)       │
 │  • Stage 1: Image/PDF/Audio `inlineData`│ └──────────────┬───────────────────┘
 │  • Stage 2: Strict JSON schema         │                │
 │  • Stage 3: `verifyQuotesAgainstSource`│                ▼
@@ -75,7 +75,7 @@ Judges can evaluate the complete Round 3 workflow immediately via the **4-Mode A
 ```
 
 ### Fast Failover & Security Guardrails
-- **Ordered Key Rotation (`api/analyze.js`):** Deduplicated key order `req.headers['x-gemini-api-key']` → `process.env.GEMINI_API_KEY` → `process.env.GEMINI_API_KEY_BACKUP`. On `429` / `503`, rotates immediately to the backup key and lighter fallback model with zero sleep delays (capped under `~6s` on quota errors), returning `429 QUOTA_EXHAUSTED` with a direct **`ADD YOUR OWN GEMINI KEY →`** prompt if all server keys are busy.
+- **Ordered Key Rotation (`api/analyze.js`):** Deduplicated key order `req.headers['x-gemini-api-key']` → `process.env.GEMINI_API_KEY` → `process.env.GEMINI_API_KEY_BACKUP`. On `429` / `503` / `504`, rotates immediately across backup keys and fast flash models (`gemini-3.5-flash-lite` → `gemini-3.1-flash-lite` → `gemini-3.8-flash`) with per-attempt abort timeouts, returning `429 QUOTA_EXHAUSTED` with a direct **`ADD YOUR OWN GEMINI KEY →`** prompt if all server keys are busy.
 - **Serverless Function Count:** Shared MongoDB and seed modules are prefixed with `_` (`api/_db.js`, `api/_seedBriefs.js`) so Vercel deploys only 3 serverless endpoints (`api/analyze.js`, `api/auth.js`, `api/history.js`).
 
 ---

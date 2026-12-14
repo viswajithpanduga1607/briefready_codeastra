@@ -8,7 +8,7 @@ import { GoogleGenAI } from '@google/genai';
  *   1. Standard Audit (`mode !== "reconcile"`):
  *      - Stage 0: Validate text + optional attachment (<= 3.0 MB: PNG/JPG/WEBP/PDF/Audio)
  *      - Stage 1: Multimodal extraction/transcription via @google/genai inlineData
- *      - Stage 2: Structured JSON extraction via gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.5-flash-lite
+ *      - Stage 2: Structured JSON extraction via gemini-3.5-flash-lite -> gemini-3.1-flash-lite -> gemini-3.8-flash
  *      - Stage 3: Deterministic non-AI "No-Guess Guarantee" quote audit
  *   2. Living Brief Reconciliation (`mode === "reconcile"`):
  *      - Merges originalSourceText + clientReplyText against previousAnalysis
@@ -35,11 +35,11 @@ const ALLOWED_MIME_TYPES = new Set([
   ...ALLOWED_AUDIO_MIME_TYPES,
 ]);
 
-const EXTRACTION_OCR_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
+const EXTRACTION_OCR_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 const ANALYSIS_MODEL_CASCADE = [
-  'gemini-4-hydrogen',
-  'gemini-3.8-flash',
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
 ];
 
 /**
@@ -270,7 +270,23 @@ function decodeAndValidateAttachment(attachment) {
   };
 }
 
-const MAX_FAILOVER_ELAPSED_MS = 5500; // Keep quota failover under ~6s with zero sleep delays
+const PER_ATTEMPT_TIMEOUT_MS = 11000; // Abort hung upstream calls before Vercel's 30s cutoff
+const MAX_FAILOVER_ELAPSED_MS = 21000; // Total failover budget across keys & models (< 30s)
+
+function withAttemptTimeout(promise, timeoutMs = PER_ATTEMPT_TIMEOUT_MS) {
+  let timerId = null;
+  const timeoutPromise = new Promise((_, reject) => {
+    timerId = setTimeout(() => {
+      const err = new Error(`Upstream model call timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      err.status = 504;
+      reject(err);
+    }, timeoutMs);
+  });
+
+  return Promise.race([promise, timeoutPromise]).finally(() => {
+    if (timerId) clearTimeout(timerId);
+  });
+}
 
 function resolveApiKeyCandidates(req) {
   const headerRaw = req.headers?.['x-gemini-api-key'];
@@ -354,6 +370,14 @@ function classifyGeminiError(err) {
     };
   }
 
+  if (rawStatus === 504 || lowerMsg.includes('timed out') || lowerMsg.includes('deadline expired')) {
+    return {
+      statusCode: 504,
+      code: 'GEMINI_UPSTREAM_TIMEOUT',
+      error: message,
+    };
+  }
+
   return {
     statusCode: rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500,
     code: 'GEMINI_EXECUTION_FAILED',
@@ -396,22 +420,17 @@ async function executeWithFailover({ keys, hasUserKey, models, runAttempt }) {
   }
 
   let lastError = null;
-  let quotaHits = 0;
 
   for (const [kIdx, mIdx] of schedule) {
-    if (quotaHits > 0 && Date.now() - startedAt > MAX_FAILOVER_ELAPSED_MS) {
+    if (lastError && Date.now() - startedAt > MAX_FAILOVER_ELAPSED_MS) {
       break;
     }
 
     try {
-      return await runAttempt(clients[kIdx], models[mIdx]);
+      return await withAttemptTimeout(runAttempt(clients[kIdx], models[mIdx]));
     } catch (err) {
       const classified = classifyGeminiError(err);
       lastError = classified;
-
-      if (classified.code === 'QUOTA_EXHAUSTED') {
-        quotaHits += 1;
-      }
 
       const isUserPrimaryKey = hasUserKey && kIdx === 0;
       if (!isRetryableError(classified, { isUserPrimaryKey })) {

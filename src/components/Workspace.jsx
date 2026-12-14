@@ -573,9 +573,13 @@ export default function Workspace({
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
         const errorCode = errData?.code || `HTTP_${response.status}`;
+        const fallbackMsg =
+          response.status === 504
+            ? 'Serverless scan timed out (HTTP 504). Upstream Gemini models are busy—retry or add your own Gemini API key for priority throughput.'
+            : `HTTP ${response.status} error from /api/analyze.`;
 
         setApiError({
-          message: errData?.error || `HTTP ${response.status} error from /api/analyze.`,
+          message: errData?.error || fallbackMsg,
           code: errorCode,
           stage: errData?.stage || '',
           showByokPrompt: true,
@@ -706,8 +710,12 @@ export default function Workspace({
 
       if (!response.ok) {
         const errData = await response.json().catch(() => ({}));
+        const fallbackMsg =
+          response.status === 504
+            ? 'Reconciliation timed out (HTTP 504). Upstream Gemini models are busy—retry or add your own Gemini API key.'
+            : `HTTP ${response.status} error reconciling client reply.`;
         setApiError({
-          message: errData?.error || `HTTP ${response.status} error reconciling client reply.`,
+          message: errData?.error || fallbackMsg,
           code: errData?.code || `HTTP_${response.status}`,
           stage: errData?.stage || '',
           showByokPrompt: true,
