@@ -4,22 +4,29 @@ import {
   AlertTriangle,
   ArrowRight,
   KeyRound,
+  Loader2,
   ShieldCheck,
   UserCheck,
   UserPlus,
   X,
 } from 'lucide-react';
 
+const SESSION_STORAGE_KEY = 'briefready_session';
+
 /**
  * 4-Mode Access Portal Modal (`AccessPortalModal`).
- * Offers:
- *   1. Judge / Demo Tester 1-click login card with visible credentials
- *   2. Sign In tab (Email + Password)
- *   3. Create Account tab (Username + Email + Password)
- *   4. Use as Guest bar with clear no-persistence caution
+ * Wired to `POST /api/auth` for:
+ *   1. Judge / Demo Tester 1-click login (`action: "tester"`)
+ *   2. Sign In (`action: "login"`)
+ *   3. Create Account (`action: "signup"`)
+ *   4. Use as Guest (clears stored session and enters stateless Guest Mode)
  */
-function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAccount, onContinueGuest, onClose }) {
-  // Active auth tab between "signin" and "signup"
+function AccessPortalContent({
+  initialTab,
+  onAuthSuccess,
+  onContinueGuest,
+  onClose,
+}) {
   const [authTab, setAuthTab] = useState(initialTab === 'signup' ? 'signup' : 'signin');
 
   // Sign In form state
@@ -31,42 +38,88 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
   const [signUpEmail, setSignUpEmail] = useState('');
   const [signUpPassword, setSignUpPassword] = useState('');
 
+  // Async submission & inline error state
+  const [pendingAction, setPendingAction] = useState('');
   const [formError, setFormError] = useState('');
+
+  const submitAuthRequest = async (payload, actionName) => {
+    setFormError('');
+    setPendingAction(actionName);
+
+    try {
+      const response = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setFormError(data?.error || `Authentication failed (HTTP ${response.status}).`);
+        return;
+      }
+
+      if (!data?.token || !data?.user) {
+        setFormError('Authentication endpoint returned an incomplete session response.');
+        return;
+      }
+
+      const authSession = { token: data.token, user: data.user };
+      try {
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(authSession));
+      } catch {
+        // Ignore storage errors in restricted browser contexts
+      }
+
+      onAuthSuccess(authSession);
+    } catch (err) {
+      setFormError(err?.message || 'Network error connecting to /api/auth.');
+    } finally {
+      setPendingAction('');
+    }
+  };
+
+  const handleTesterClick = () => {
+    submitAuthRequest({ action: 'tester' }, 'tester');
+  };
 
   const handleSignInSubmit = (e) => {
     e.preventDefault();
-    setFormError('');
     const email = signInEmail.trim();
-    const password = signInPassword.trim();
+    const password = signInPassword;
 
     if (!email || !password) {
       setFormError('Enter both email and password, or use 1-Click Demo Tester / Guest Mode.');
       return;
     }
 
-    // If judge manually types the demo credentials, route into the preloaded Tester session
-    if (email.toLowerCase() === 'tester@briefready.demo' && password === 'BriefReady@2026') {
-      onSelectTester();
-      return;
-    }
-
-    onSignIn({ email });
+    submitAuthRequest({ action: 'login', email, password }, 'login');
   };
 
   const handleSignUpSubmit = (e) => {
     e.preventDefault();
-    setFormError('');
     const username = signUpUsername.trim().replace(/^@+/, '');
     const email = signUpEmail.trim();
-    const password = signUpPassword.trim();
+    const password = signUpPassword;
 
-    if (!username || !email || !password) {
-      setFormError('Fill in username, email (Gmail), and password to create your workspace session.');
+    if (!username || !email || password.length < 6) {
+      setFormError('Username, valid email, and password (minimum 6 characters) are required.');
       return;
     }
 
-    onCreateAccount({ username, email });
+    submitAuthRequest({ action: 'signup', username, email, password }, 'signup');
   };
+
+  const handleGuestClick = () => {
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+    onContinueGuest();
+  };
+
+  const isBusy = Boolean(pendingAction);
 
   return (
     <motion.div
@@ -93,7 +146,8 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
         <button
           type="button"
           onClick={onClose}
-          className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-1.5 text-[#142139] hover:bg-[#F0A0B0]"
+          disabled={isBusy}
+          className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-1.5 text-[#142139] hover:bg-[#F0A0B0] disabled:opacity-50"
           aria-label="Close Access Portal"
         >
           <X className="h-4 w-4" />
@@ -108,14 +162,14 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
             JUDGE / DEMO TESTER ACCOUNT
           </span>
           <span className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2 py-0.5 font-mono-tech text-[10px] font-bold text-[#142139]">
-            3 PRELOADED BRIEFS
+            AUTO-SEEDED IN MONGODB
           </span>
         </div>
 
         <div className="flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center">
           <div className="space-y-1 text-xs text-[#142139]">
             <p className="font-medium text-[#142139]/85">
-              Instant evaluation profile preloaded with 3 realistic saved client audits:
+              Instant evaluation profile pre-seeded with 3 realistic saved client audits:
             </p>
             <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] px-3 py-2 font-mono-tech text-[11px] normal-case">
               <span>
@@ -129,11 +183,21 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
 
           <button
             type="button"
-            onClick={onSelectTester}
-            className="brutal-btn inline-flex shrink-0 items-center justify-center gap-2 bg-[#E91C25] px-4 py-3 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF]"
+            onClick={handleTesterClick}
+            disabled={isBusy}
+            className="brutal-btn inline-flex shrink-0 items-center justify-center gap-2 bg-[#E91C25] px-4 py-3 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] disabled:opacity-65"
           >
-            <span>1-CLICK LOGIN AS TESTER</span>
-            <ArrowRight className="h-3.5 w-3.5" />
+            {pendingAction === 'tester' ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>SIGNING IN...</span>
+              </>
+            ) : (
+              <>
+                <span>1-CLICK LOGIN AS TESTER</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -143,6 +207,7 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
         <div className="grid grid-cols-2 gap-2 border-b-[1.5px] border-[#142139] pb-3">
           <button
             type="button"
+            disabled={isBusy}
             onClick={() => {
               setAuthTab('signin');
               setFormError('');
@@ -158,6 +223,7 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
           </button>
           <button
             type="button"
+            disabled={isBusy}
             onClick={() => {
               setAuthTab('signup');
               setFormError('');
@@ -174,7 +240,10 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
         </div>
 
         {formError && (
-          <div className="mt-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F0A0B0] px-3 py-2 font-mono-tech text-[11px] font-bold text-[#142139]">
+          <div
+            role="alert"
+            className="mt-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#E91C25] px-3 py-2 font-mono-tech text-[11px] font-bold normal-case text-[#FFFFFF]"
+          >
             {formError}
           </div>
         )}
@@ -218,9 +287,17 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
 
             <button
               type="submit"
-              className="brutal-btn flex w-full items-center justify-center gap-2 bg-[#142139] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] hover:bg-[#1D2E4D]"
+              disabled={isBusy}
+              className="brutal-btn flex w-full items-center justify-center gap-2 bg-[#142139] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] hover:bg-[#1D2E4D] disabled:opacity-65"
             >
-              <span>SIGN IN &amp; ENTER WORKSPACE →</span>
+              {pendingAction === 'login' ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>SIGNING IN...</span>
+                </>
+              ) : (
+                <span>SIGN IN &amp; ENTER WORKSPACE →</span>
+              )}
             </button>
           </form>
         ) : (
@@ -278,9 +355,17 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
 
             <button
               type="submit"
-              className="brutal-btn flex w-full items-center justify-center gap-2 bg-[#142139] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] hover:bg-[#1D2E4D]"
+              disabled={isBusy}
+              className="brutal-btn flex w-full items-center justify-center gap-2 bg-[#142139] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] hover:bg-[#1D2E4D] disabled:opacity-65"
             >
-              <span>CREATE ACCOUNT &amp; ENTER →</span>
+              {pendingAction === 'signup' ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>CREATING ACCOUNT...</span>
+                </>
+              ) : (
+                <span>CREATE ACCOUNT &amp; ENTER →</span>
+              )}
             </button>
           </form>
         )}
@@ -298,8 +383,9 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
 
         <button
           type="button"
-          onClick={onContinueGuest}
-          className="brutal-btn shrink-0 bg-[#FFFFFF] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#142139] hover:bg-[#D4E96F]"
+          onClick={handleGuestClick}
+          disabled={isBusy}
+          className="brutal-btn shrink-0 bg-[#FFFFFF] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#142139] hover:bg-[#D4E96F] disabled:opacity-65"
         >
           CONTINUE AS GUEST →
         </button>
@@ -311,9 +397,7 @@ function AccessPortalContent({ initialTab, onSelectTester, onSignIn, onCreateAcc
 export default function AccessPortalModal({
   isOpen,
   initialTab = 'signin',
-  onSelectTester,
-  onSignIn,
-  onCreateAccount,
+  onAuthSuccess,
   onContinueGuest,
   onClose,
 }) {
@@ -331,9 +415,7 @@ export default function AccessPortalModal({
         >
           <AccessPortalContent
             initialTab={initialTab}
-            onSelectTester={onSelectTester}
-            onSignIn={onSignIn}
-            onCreateAccount={onCreateAccount}
+            onAuthSuccess={onAuthSuccess}
             onContinueGuest={onContinueGuest}
             onClose={onClose}
           />

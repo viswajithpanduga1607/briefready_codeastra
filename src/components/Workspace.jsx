@@ -124,11 +124,18 @@ export default function Workspace({
   onOpenHistory,
   onSwitchAccount,
   onBackToHome,
-  onSaveBriefSnapshot,
+  onHistoryChanged,
 }) {
-  const initialResponse = initialBriefEntry?.responsePayload || SAMPLE_API_RESPONSE;
+  const loadedAnalysis = initialBriefEntry?.analysis || SAMPLE_API_RESPONSE.analysis;
+  const loadedVerificationStats =
+    initialBriefEntry?.analysis?.verificationStats || SAMPLE_API_RESPONSE.verificationStats;
 
-  // Source input state pre-populated from loaded history entry or realistic coffee sample
+  // MongoDB Brief document tracking for auto-save & inline SAVE CHANGES updates
+  const [activeBriefId, setActiveBriefId] = useState(initialBriefEntry?._id || null);
+  const [briefVersion, setBriefVersion] = useState(initialBriefEntry?.version || 1);
+  const [versionHistory, setVersionHistory] = useState(initialBriefEntry?.versionHistory || []);
+
+  // Source input state pre-populated from loaded MongoDB brief or realistic coffee sample
   const [requestText, setRequestText] = useState(
     initialBriefEntry?.requestText ?? SAMPLE_REQUEST_TEXT
   );
@@ -136,31 +143,30 @@ export default function Workspace({
   // In-memory attachment state (1 file max, <= 3.0 MB, encoded via FileReader)
   const [attachment, setAttachment] = useState(null);
   const [extractedText, setExtractedText] = useState(
-    initialResponse.extractedAttachmentText || SAMPLE_EXTRACTED_ATTACHMENT_TEXT
+    initialBriefEntry?.extractedAttachmentText || SAMPLE_EXTRACTED_ATTACHMENT_TEXT
   );
-  const [isDrawerOpen, setIsDrawerOpen] = useState(false);
+  const [isDrawerOpen, setIsDrawerOpen] = useState(
+    Boolean(initialBriefEntry?.extractedAttachmentText)
+  );
   const [isDragging, setIsDragging] = useState(false);
 
-  // Live serverless analysis state pre-populated with realistic sample or loaded history data
-  const [auditResult, setAuditResult] = useState(() => structuredClone(initialResponse.analysis));
+  // Live serverless analysis state pre-populated with realistic sample or loaded MongoDB data
+  const [auditResult, setAuditResult] = useState(() => structuredClone(loadedAnalysis));
   const [verificationStats, setVerificationStats] = useState(() =>
-    structuredClone(initialResponse.verificationStats)
+    structuredClone(loadedVerificationStats)
   );
-  const [sourceTruncated, setSourceTruncated] = useState(Boolean(initialResponse.sourceTruncated));
+  const [sourceTruncated, setSourceTruncated] = useState(false);
   const [activeTab, setActiveTab] = useState('audit');
   const [statusFilter, setStatusFilter] = useState('All');
 
   // Inline-editable briefDraft & checklist state synchronized after every scan or history load
-  const [briefDraft, setBriefDraft] = useState(() =>
-    structuredClone(initialResponse.analysis.briefDraft)
-  );
-  const [checklist, setChecklist] = useState(() =>
-    hydrateChecklist(initialResponse.analysis.checklist)
-  );
+  const [briefDraft, setBriefDraft] = useState(() => structuredClone(loadedAnalysis.briefDraft));
+  const [checklist, setChecklist] = useState(() => hydrateChecklist(loadedAnalysis.checklist));
   const [newChecklistTask, setNewChecklistTask] = useState('');
 
   // Loading, error banner, and copy/export/save toast feedback states
   const [isScanning, setIsScanning] = useState(false);
+  const [isSavingChanges, setIsSavingChanges] = useState(false);
   const [apiError, setApiError] = useState(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [copiedQuestions, setCopiedQuestions] = useState(false);
@@ -168,7 +174,7 @@ export default function Workspace({
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [lastScannedNote, setLastScannedNote] = useState(
     initialBriefEntry
-      ? `LOADED ${initialBriefEntry.version.toUpperCase()} · ${initialBriefEntry.updatedAt}`
+      ? `LOADED v${initialBriefEntry.version || 1} FROM MONGODB`
       : 'PRE-LOADED SAMPLE VERIFIED'
   );
 
@@ -345,12 +351,37 @@ export default function Workspace({
       const keyTag = data.keySource === 'user' ? 'BYOK' : 'DEMO KEY';
       setLastScannedNote(`LIVE SCAN (${keyTag}) · ${timeStr}`);
 
-      if (session?.mode !== 'guest' && onSaveBriefSnapshot) {
-        onSaveBriefSnapshot({
-          title: data.analysis.briefDraft?.projectTitle || 'Untitled Brief',
-          requestText: requestText.trim(),
-          responsePayload: data,
-        });
+      // Auto-persist generated result to MongoDB Atlas for authenticated / Tester sessions
+      if (session?.token) {
+        try {
+          const saveRes = await fetch('/api/history', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.token}`,
+            },
+            body: JSON.stringify({
+              projectTitle: data.analysis.briefDraft?.projectTitle || 'Untitled Brief',
+              requestText: requestText.trim(),
+              extractedAttachmentText: data.extractedAttachmentText || '',
+              analysis: {
+                ...data.analysis,
+                verificationStats: data.verificationStats,
+              },
+            }),
+          });
+          const saveData = await saveRes.json().catch(() => null);
+          if (saveRes.ok && saveData?.brief?._id) {
+            setActiveBriefId(saveData.brief._id);
+            setBriefVersion(saveData.brief.version || 1);
+            setVersionHistory(saveData.brief.versionHistory || []);
+            if (onHistoryChanged) {
+              onHistoryChanged();
+            }
+          }
+        } catch {
+          // Keep live scan output visible even if background history save fails
+        }
       }
     } catch (err) {
       setApiError({
@@ -560,41 +591,97 @@ export default function Workspace({
       : `NO-GUESS GUARANTEE: 100% QUOTES VERIFIED${quoteRatioSuffix}`;
 
   const hasPersonalKey = Boolean(apiKey && apiKey.trim());
-  const isGuest = !session || session.mode === 'guest';
+  const isGuest = !session || session.mode === 'guest' || !session.token;
 
-  const sessionBadgeLabel =
-    session?.mode === 'tester'
-      ? 'TESTER: BriefReady Demo'
-      : session?.mode === 'user'
-        ? `USER: @${session.username}`
-        : 'GUEST MODE — UNSAVED';
+  const sessionBadgeLabel = session?.user?.isDemoTester
+    ? `TESTER: ${session.user.username}`
+    : session?.user?.username
+      ? `USER: @${session.user.username}`
+      : 'GUEST MODE — UNSAVED';
 
-  const sessionBadgeBg =
-    session?.mode === 'tester'
-      ? 'bg-[#D4E96F] text-[#142139]'
-      : session?.mode === 'user'
-        ? 'bg-[#FFFFFF] text-[#142139]'
-        : 'bg-[#F0A0B0] text-[#142139]';
+  const sessionBadgeBg = session?.user?.isDemoTester
+    ? 'bg-[#D4E96F] text-[#142139]'
+    : session?.user
+      ? 'bg-[#FFFFFF] text-[#142139]'
+      : 'bg-[#F0A0B0] text-[#142139]';
 
-  const handleSaveCurrentSnapshot = () => {
-    if (isGuest || !onSaveBriefSnapshot) return;
-    onSaveBriefSnapshot({
-      title: briefDraft.projectTitle || 'Untitled Brief',
-      requestText: requestText.trim(),
-      responsePayload: {
-        extractedAttachmentText: extractedText,
-        keySource: hasPersonalKey ? 'user' : 'shared',
-        sourceTruncated,
-        verificationStats,
-        analysis: {
-          ...auditResult,
-          briefDraft,
-          checklist,
+  /**
+   * Persists manual inline edits in Editable Brief & Checklist back to MongoDB Atlas.
+   */
+  const handleSaveChanges = async () => {
+    if (isGuest) {
+      onSwitchAccount();
+      return;
+    }
+
+    setIsSavingChanges(true);
+    setApiError(null);
+
+    try {
+      const response = await fetch('/api/history', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${session.token}`,
         },
-      },
-    });
-    setSavedSnapshotFeedback(true);
-    setTimeout(() => setSavedSnapshotFeedback(false), 1800);
+        body: JSON.stringify({
+          briefId: activeBriefId || undefined,
+          projectTitle: briefDraft.projectTitle || 'Untitled Brief',
+          requestText: requestText.trim(),
+          extractedAttachmentText:
+            extractedText === SAMPLE_EXTRACTED_ATTACHMENT_TEXT ? '' : extractedText,
+          analysis: {
+            ...auditResult,
+            briefDraft,
+            checklist,
+            verificationStats,
+          },
+          version: activeBriefId ? briefVersion + 1 : 1,
+          versionHistory: activeBriefId
+            ? [
+                ...versionHistory,
+                {
+                  version: briefVersion,
+                  savedAt: new Date().toISOString(),
+                  projectTitle: briefDraft.projectTitle || 'Untitled Brief',
+                },
+              ]
+            : [],
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setApiError({
+          message: data?.error || `Failed to save brief (HTTP ${response.status}).`,
+          code: `HISTORY_${response.status}`,
+          stage: 'save_changes',
+          showByokPrompt: false,
+        });
+        return;
+      }
+
+      if (data?.brief?._id) {
+        setActiveBriefId(data.brief._id);
+        setBriefVersion(data.brief.version || 1);
+        setVersionHistory(data.brief.versionHistory || []);
+      }
+
+      setSavedSnapshotFeedback(true);
+      setTimeout(() => setSavedSnapshotFeedback(false), 2000);
+      if (onHistoryChanged) {
+        onHistoryChanged();
+      }
+    } catch (err) {
+      setApiError({
+        message: err?.message || 'Network error saving changes to /api/history.',
+        code: 'HISTORY_SAVE_ERROR',
+        stage: 'save_changes',
+        showByokPrompt: false,
+      });
+    } finally {
+      setIsSavingChanges(false);
+    }
   };
 
   return (
@@ -723,13 +810,20 @@ export default function Workspace({
               {!isGuest && (
                 <button
                   type="button"
-                  onClick={handleSaveCurrentSnapshot}
-                  className={`inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] transition-colors ${
+                  onClick={handleSaveChanges}
+                  disabled={isSavingChanges}
+                  className={`inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] transition-colors disabled:opacity-60 ${
                     savedSnapshotFeedback ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF] hover:bg-[#D4E96F]'
                   }`}
                 >
                   <BookmarkPlus className="h-3.5 w-3.5 text-[#E91C25]" />
-                  <span>{savedSnapshotFeedback ? 'SAVED TO HISTORY!' : 'SAVE SNAPSHOT'}</span>
+                  <span>
+                    {isSavingChanges
+                      ? 'SAVING...'
+                      : savedSnapshotFeedback
+                        ? 'SAVED TO HISTORY ✓'
+                        : `SAVE CHANGES (v${briefVersion})`}
+                  </span>
                 </button>
               )}
 
@@ -1395,24 +1489,55 @@ export default function Workspace({
                   </form>
                 </div>
 
-                {/* Action Bar: Copy Brief + Zero-Token Client-Side .DOCX, .PDF, .MD Exports */}
+                {/* Action Bar: Save Changes + Copy Brief + Zero-Token Client-Side .DOCX, .PDF, .MD Exports */}
                 <div className="flex flex-wrap items-center justify-between gap-3 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] p-3.5">
-                  <button
-                    type="button"
-                    onClick={handleCopyBrief}
-                    className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] px-3.5 py-2 font-mono-tech text-xs font-bold transition-colors ${
-                      copiedBrief
-                        ? 'border-[#142139] bg-[#D4E96F] text-[#142139]'
-                        : 'border-[#FFFFFF] bg-[#1D2E4D] text-[#FFFFFF] hover:bg-[#D4E96F] hover:text-[#142139]'
-                    }`}
-                  >
-                    {copiedBrief ? (
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{copiedBrief ? 'Copied!' : 'Copy Brief'}</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSaveChanges}
+                      disabled={isSavingChanges}
+                      title={
+                        isGuest
+                          ? 'Sign in or switch to Demo Tester to save changes to MongoDB Atlas'
+                          : 'Save inline edits to MongoDB Atlas history'
+                      }
+                      className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] px-3.5 py-2 font-mono-tech text-xs font-bold transition-colors disabled:opacity-60 ${
+                        savedSnapshotFeedback
+                          ? 'border-[#142139] bg-[#D4E96F] text-[#142139]'
+                          : isGuest
+                            ? 'border-[#F0A0B0] bg-[#1D2E4D] text-[#F0A0B0] hover:bg-[#F0A0B0] hover:text-[#142139]'
+                            : 'border-[#D4E96F] bg-[#E91C25] text-[#FFFFFF] hover:bg-[#D4E96F] hover:text-[#142139]'
+                      }`}
+                    >
+                      <BookmarkPlus className="h-3.5 w-3.5" />
+                      <span>
+                        {isSavingChanges
+                          ? 'SAVING...'
+                          : savedSnapshotFeedback
+                            ? 'SAVED TO HISTORY ✓'
+                            : isGuest
+                              ? 'SAVE CHANGES (SIGN IN)'
+                              : 'SAVE CHANGES'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyBrief}
+                      className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] px-3.5 py-2 font-mono-tech text-xs font-bold transition-colors ${
+                        copiedBrief
+                          ? 'border-[#142139] bg-[#D4E96F] text-[#142139]'
+                          : 'border-[#FFFFFF] bg-[#1D2E4D] text-[#FFFFFF] hover:bg-[#D4E96F] hover:text-[#142139]'
+                      }`}
+                    >
+                      {copiedBrief ? (
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedBrief ? 'Copied!' : 'Copy Brief'}</span>
+                    </button>
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#F1EDE3]/80">

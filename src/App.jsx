@@ -11,7 +11,8 @@ import HowItWorks from './components/HowItWorks';
 import Navbar from './components/Navbar';
 import PageTransition from './components/PageTransition';
 import Workspace from './components/Workspace';
-import { MOCK_TESTER_BRIEFS } from './data/mockSavedBriefs';
+
+const SESSION_STORAGE_KEY = 'briefready_session';
 
 /**
  * Normalizes pathname to either '/' (Homepage) or '/workspace' (Dedicated Workbench).
@@ -21,11 +22,32 @@ function normalizeRoute(pathname) {
 }
 
 /**
+ * Restores persisted `{ token, user }` auth session from localStorage (never stores API keys).
+ */
+function loadStoredSession() {
+  try {
+    const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.token && parsed?.user) {
+      return {
+        mode: parsed.user.isDemoTester ? 'tester' : 'user',
+        token: parsed.token,
+        user: parsed.user,
+      };
+    }
+  } catch {
+    // Ignore malformed localStorage state
+  }
+  return null;
+}
+
+/**
  * Root BriefReady application shell coordinating:
  *  - Distinct `/` Homepage and `/workspace` Workbench routes
  *  - Kinetic 3-strip editorial page transition (`PageTransition`)
- *  - 4-mode Access Portal (`AccessPortalModal`: Tester, Sign In, Sign Up, Guest)
- *  - Saved Briefs slide-over history (`HistoryDrawer`)
+ *  - MongoDB Atlas JWT auth (`AccessPortalModal`: Tester, Sign In, Sign Up, Guest)
+ *  - Per-user MongoDB saved brief history (`HistoryDrawer`)
  *  - In-memory BYOK Gemini API key (`ApiKeyModal`)
  */
 export default function App() {
@@ -37,16 +59,17 @@ export default function App() {
   const [transitionKey, setTransitionKey] = useState(0);
   const transitionTimersRef = useRef([]);
 
-  // Active 4-mode session (`null` before choosing a mode on landing)
-  const [session, setSession] = useState(null);
-  const [savedBriefs, setSavedBriefs] = useState([]);
+  // Restored JWT auth session from localStorage (`null` before choosing a mode)
+  const [session, setSession] = useState(() => loadStoredSession());
+  const [savedBriefsCount, setSavedBriefsCount] = useState(0);
   const [loadedBriefEntry, setLoadedBriefEntry] = useState(null);
   const [workspaceLoadKey, setWorkspaceLoadKey] = useState(0);
 
   // Shared modals & drawers
-  const [isPortalOpen, setIsPortalOpen] = useState(
-    () => normalizeRoute(window.location.pathname) === '/workspace'
-  );
+  const [isPortalOpen, setIsPortalOpen] = useState(() => {
+    const initialRoute = normalizeRoute(window.location.pathname);
+    return initialRoute === '/workspace' && !loadStoredSession();
+  });
   const [portalInitialTab, setPortalInitialTab] = useState('signin');
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
   const [isApiKeyModalOpen, setIsApiKeyModalOpen] = useState(false);
@@ -72,31 +95,77 @@ export default function App() {
   }, []);
 
   /**
+   * Refreshes saved brief count from MongoDB (`GET /api/history`) for authenticated sessions.
+   */
+  const syncSavedBriefsCount = useCallback(async (tokenOverride) => {
+    const token = tokenOverride ?? session?.token;
+    if (!token) {
+      setSavedBriefsCount(0);
+      return;
+    }
+    try {
+      const response = await fetch('/api/history', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && Array.isArray(data?.briefs)) {
+        setSavedBriefsCount(data.briefs.length);
+      }
+    } catch {
+      // Ignore transient count fetch errors
+    }
+  }, [session?.token]);
+
+  useEffect(() => {
+    const token = session?.token;
+    if (!token) return;
+    let cancelled = false;
+    fetch('/api/history', {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => res.json().then((data) => ({ ok: res.ok, data })))
+      .then(({ ok, data }) => {
+        if (!cancelled && ok && Array.isArray(data?.briefs)) {
+          setSavedBriefsCount(data.briefs.length);
+        }
+      })
+      .catch(() => {
+        // Ignore transient count fetch errors
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.token]);
+
+  /**
    * Navigates between '/' and '/workspace' behind the 3-strip editorial curtain wipe.
    */
-  const navigateWithTransition = useCallback((targetRoute) => {
-    const normalized = normalizeRoute(targetRoute);
-    if (normalized === route) return;
+  const navigateWithTransition = useCallback(
+    (targetRoute) => {
+      const normalized = normalizeRoute(targetRoute);
+      if (normalized === route) return;
 
-    transitionTimersRef.current.forEach((t) => clearTimeout(t));
-    transitionTimersRef.current = [];
+      transitionTimersRef.current.forEach((t) => clearTimeout(t));
+      transitionTimersRef.current = [];
 
-    setTransitionKey((k) => k + 1);
-    setIsTransitioning(true);
+      setTransitionKey((k) => k + 1);
+      setIsTransitioning(true);
 
-    const swapTimer = setTimeout(() => {
-      window.history.pushState({}, '', normalized);
-      setRoute(normalized);
-      setIsHistoryOpen(false);
-      window.scrollTo({ top: 0, behavior: 'instant' });
-    }, 210);
+      const swapTimer = setTimeout(() => {
+        window.history.pushState({}, '', normalized);
+        setRoute(normalized);
+        setIsHistoryOpen(false);
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }, 210);
 
-    const endTimer = setTimeout(() => {
-      setIsTransitioning(false);
-    }, 520);
+      const endTimer = setTimeout(() => {
+        setIsTransitioning(false);
+      }, 520);
 
-    transitionTimersRef.current.push(swapTimer, endTimer);
-  }, [route]);
+      transitionTimersRef.current.push(swapTimer, endTimer);
+    },
+    [route]
+  );
 
   /**
    * Opens `/workspace` directly if user already has a session, or opens the Access Portal.
@@ -111,59 +180,54 @@ export default function App() {
   };
 
   /**
-   * 4-Mode Access Portal Handlers
+   * Handles successful Tester / Login / Signup responses from `POST /api/auth`.
    */
-  const handleSelectTester = () => {
-    setSession({
-      mode: 'tester',
-      username: 'BriefReady Demo',
-      email: 'tester@briefready.demo',
-      label: 'TESTER',
-    });
-    setSavedBriefs(structuredClone(MOCK_TESTER_BRIEFS));
-    setLoadedBriefEntry(structuredClone(MOCK_TESTER_BRIEFS[0]));
-    setWorkspaceLoadKey((k) => k + 1);
-    setIsPortalOpen(false);
-    navigateWithTransition('/workspace');
-  };
-
-  const handleSignIn = ({ email }) => {
-    const handle = email.split('@')[0]?.replace(/[^a-zA-Z0-9_.-]/g, '') || 'builder';
-    setSession({
-      mode: 'user',
-      username: handle,
-      email,
-      label: `@${handle.toUpperCase()}`,
-    });
-    setSavedBriefs([]);
+  const handleAuthSuccess = async ({ token, user }) => {
+    const nextSession = {
+      mode: user.isDemoTester ? 'tester' : 'user',
+      token,
+      user,
+    };
+    setSession(nextSession);
     setLoadedBriefEntry(null);
     setWorkspaceLoadKey((k) => k + 1);
     setIsPortalOpen(false);
+
+    // Fetch saved briefs immediately so Demo Tester / returning users see their latest count & brief
+    try {
+      const res = await fetch('/api/history', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && Array.isArray(data?.briefs)) {
+        setSavedBriefsCount(data.briefs.length);
+        if (data.briefs.length > 0 && user.isDemoTester) {
+          setLoadedBriefEntry(data.briefs[0]);
+          setWorkspaceLoadKey((k) => k + 1);
+        }
+      }
+    } catch {
+      // Ignore background history preload failure
+    }
+
     navigateWithTransition('/workspace');
   };
 
-  const handleCreateAccount = ({ username, email }) => {
-    setSession({
-      mode: 'user',
-      username,
-      email,
-      label: `@${username.toUpperCase()}`,
-    });
-    setSavedBriefs([]);
-    setLoadedBriefEntry(null);
-    setWorkspaceLoadKey((k) => k + 1);
-    setIsPortalOpen(false);
-    navigateWithTransition('/workspace');
-  };
-
+  /**
+   * Enters stateless Guest Mode and clears any stored JWT session.
+   */
   const handleContinueGuest = () => {
+    try {
+      localStorage.removeItem(SESSION_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setSession({
       mode: 'guest',
-      username: 'Guest',
-      email: '',
-      label: 'GUEST',
+      token: '',
+      user: null,
     });
-    setSavedBriefs([]);
+    setSavedBriefsCount(0);
     setLoadedBriefEntry(null);
     setWorkspaceLoadKey((k) => k + 1);
     setIsPortalOpen(false);
@@ -171,68 +235,40 @@ export default function App() {
   };
 
   /**
-   * Loads a saved brief snapshot from HistoryDrawer into the live Workbench.
+   * 1-click Demo Tester switch triggered from inside Guest Mode HistoryDrawer.
+   */
+  const handleSwitchToTesterFromDrawer = async () => {
+    try {
+      const response = await fetch('/api/auth', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'tester' }),
+      });
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.token && data?.user) {
+        try {
+          localStorage.setItem(
+            SESSION_STORAGE_KEY,
+            JSON.stringify({ token: data.token, user: data.user })
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        await handleAuthSuccess({ token: data.token, user: data.user });
+        return;
+      }
+    } catch {
+      // Fallback to opening Access Portal if request fails
+    }
+    setIsPortalOpen(true);
+  };
+
+  /**
+   * Loads a MongoDB Brief document from HistoryDrawer into the active Workspace.
    */
   const handleLoadBriefFromHistory = (entry) => {
     setLoadedBriefEntry(structuredClone(entry));
     setWorkspaceLoadKey((k) => k + 1);
-  };
-
-  /**
-   * Appends or versions a brief snapshot in session history (Tester / User modes only).
-   */
-  const handleSaveBriefSnapshot = ({ title, requestText, responsePayload }) => {
-    if (!session || session.mode === 'guest') return;
-
-    const reqs = responsePayload?.analysis?.requirements || [];
-    const confirmedCount = reqs.filter((r) => r.status === 'Confirmed').length;
-    const unclearCount = reqs.filter((r) => r.status === 'Unclear').length;
-    const missingCount = reqs.filter((r) => r.status === 'Missing').length;
-    const nowLabel = new Date().toLocaleDateString('en-US', {
-      month: 'short',
-      day: '2-digit',
-      year: 'numeric',
-    }) +
-      ' · ' +
-      new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-    setSavedBriefs((prev) => {
-      const existingIndex = prev.findIndex(
-        (b) => b.title.toLowerCase() === String(title || '').toLowerCase()
-      );
-      if (existingIndex >= 0) {
-        const current = prev[existingIndex];
-        const nextVersionNum = Number(current.version.replace(/[^0-9]/g, '') || 1) + 1;
-        const updated = {
-          ...current,
-          updatedAt: nowLabel,
-          version: `v${nextVersionNum}`,
-          confirmedCount,
-          unclearCount,
-          missingCount,
-          requestText,
-          responsePayload: structuredClone(responsePayload),
-        };
-        const copy = [...prev];
-        copy.splice(existingIndex, 1);
-        return [updated, ...copy];
-      }
-
-      return [
-        {
-          id: `brief-${Date.now()}`,
-          title: title || 'Untitled Brief',
-          updatedAt: nowLabel,
-          version: 'v1',
-          confirmedCount,
-          unclearCount,
-          missingCount,
-          requestText,
-          responsePayload: structuredClone(responsePayload),
-        },
-        ...prev,
-      ];
-    });
   };
 
   return (
@@ -277,13 +313,13 @@ export default function App() {
               key={workspaceLoadKey}
               apiKey={apiKey}
               session={session}
-              savedBriefsCount={savedBriefs.length}
+              savedBriefsCount={savedBriefsCount}
               initialBriefEntry={loadedBriefEntry}
               onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
               onOpenHistory={() => setIsHistoryOpen(true)}
               onSwitchAccount={() => setIsPortalOpen(true)}
               onBackToHome={() => navigateWithTransition('/')}
-              onSaveBriefSnapshot={handleSaveBriefSnapshot}
+              onHistoryChanged={() => syncSavedBriefsCount()}
             />
           </motion.div>
         )}
@@ -293,9 +329,7 @@ export default function App() {
       <AccessPortalModal
         isOpen={isPortalOpen}
         initialTab={portalInitialTab}
-        onSelectTester={handleSelectTester}
-        onSignIn={handleSignIn}
-        onCreateAccount={handleCreateAccount}
+        onAuthSuccess={handleAuthSuccess}
         onContinueGuest={handleContinueGuest}
         onClose={() => setIsPortalOpen(false)}
       />
@@ -304,9 +338,9 @@ export default function App() {
       <HistoryDrawer
         isOpen={isHistoryOpen}
         session={session}
-        savedBriefs={savedBriefs}
         onLoadBrief={handleLoadBriefFromHistory}
-        onSwitchToTester={handleSelectTester}
+        onBriefsLoaded={setSavedBriefsCount}
+        onSwitchToTester={handleSwitchToTesterFromDrawer}
         onClose={() => setIsHistoryOpen(false)}
       />
 

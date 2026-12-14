@@ -2,26 +2,37 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig, loadEnv } from 'vite';
 
+const LOCAL_API_ROUTES = {
+  '/api/analyze': '/api/analyze.js',
+  '/api/auth': '/api/auth.js',
+  '/api/history': '/api/history.js',
+};
+
 /**
- * Local Vite dev middleware that mounts Vercel's /api/analyze serverless handler
- * during `npm run dev`, eliminating 404 errors when testing locally without `vercel dev`.
+ * Local Vite dev middleware that mounts Vercel's /api/* serverless handlers
+ * (/api/analyze, /api/auth, /api/history) during `npm run dev`.
  */
 function briefreadyLocalApiPlugin() {
   return {
     name: 'briefready-local-api',
     configureServer(server) {
-      // Load .env / .env.local values into process.env for api/analyze.js
+      // Load .env / .env.local values into process.env for local serverless handlers
       const env = loadEnv(server.config.mode, process.cwd(), '');
-      if (env.GEMINI_API_KEY && !process.env.GEMINI_API_KEY) {
-        process.env.GEMINI_API_KEY = env.GEMINI_API_KEY;
-      }
-      if (env.GEMINI_API_KEY_BACKUP && !process.env.GEMINI_API_KEY_BACKUP) {
-        process.env.GEMINI_API_KEY_BACKUP = env.GEMINI_API_KEY_BACKUP;
+      for (const key of ['GEMINI_API_KEY', 'GEMINI_API_KEY_BACKUP', 'MONGODB_URI', 'JWT_SECRET']) {
+        if (env[key] && !process.env[key]) {
+          process.env[key] = env[key];
+        }
       }
 
-      server.middlewares.use('/api/analyze', async (req, res) => {
+      server.middlewares.use(async (req, res, next) => {
+        const parsedUrl = new URL(req.url || '/', 'http://localhost');
+        const modulePath = LOCAL_API_ROUTES[parsedUrl.pathname];
+
+        if (!modulePath) {
+          return next();
+        }
+
         try {
-          // Read incoming request body (supports JSON payloads up to ~6 MB for base64 attachments)
           const chunks = [];
           for await (const chunk of req) {
             chunks.push(chunk);
@@ -40,6 +51,7 @@ function briefreadyLocalApiPlugin() {
           const vercelReq = {
             method: req.method,
             headers: req.headers,
+            query: Object.fromEntries(parsedUrl.searchParams.entries()),
             body: parsedBody,
           };
 
@@ -57,14 +69,14 @@ function briefreadyLocalApiPlugin() {
             },
           };
 
-          const { default: handler } = await server.ssrLoadModule('/api/analyze.js');
+          const { default: handler } = await server.ssrLoadModule(modulePath);
           await handler(vercelReq, vercelRes);
         } catch (err) {
           res.statusCode = 500;
           res.setHeader('Content-Type', 'application/json');
           res.end(
             JSON.stringify({
-              error: err?.message || 'Local /api/analyze middleware execution failed.',
+              error: err?.message || `Local ${parsedUrl.pathname} middleware execution failed.`,
               code: 'LOCAL_DEV_MIDDLEWARE_ERROR',
             })
           );
@@ -74,7 +86,7 @@ function briefreadyLocalApiPlugin() {
   };
 }
 
-// Vite configuration with React, Tailwind CSS v4, and local /api/analyze dev support
+// Vite configuration with React, Tailwind CSS v4, and local /api/* dev support
 export default defineConfig({
   plugins: [react(), tailwindcss(), briefreadyLocalApiPlugin()],
 });
