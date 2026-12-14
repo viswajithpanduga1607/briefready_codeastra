@@ -1,141 +1,143 @@
 # BriefReady — Verified Client Briefs, Zero Assumptions
 
-**CodeAstra India 2026 (We Code Coders) · Team FTS.19 (NIAT · 2nd Year)**
+**Live Deployment:** [https://briefreadycodeastra.vercel.app](https://briefreadycodeastra.vercel.app)  
+**Event:** CodeAstra India 2026 (We Code Coders) · **Team:** FTS.19 (NIAT · 2nd Year)
 
-BriefReady is a specification verification gate for freelance developers, student builders, and product studios. It transforms messy client emails, chat threads, screenshots, and PDFs into a quote-verified brief—separating **Confirmed** facts from **Unclear** subjectivity and **Missing** decisions before a single line of code is written.
-
----
-
-## 1. Project Overview & Problem Solved
-
-Clients rarely hand over structured requirements. Instead, builders receive messages like:
-
-> *"Build a modern website quickly for our organic coffee brand. Needs to look clean, work on mobile, and have a store section. Launch ASAP."*
-
-When developers or generic AI assistants guess the missing gaps—assuming a launch date, payment gateway, SKU count, or design direction—projects suffer from silent scope creep and mid-sprint rework.
-
-**BriefReady solves this with a strict "No-Guess Guarantee":**
-- Every `Confirmed` or `Unclear` requirement must carry a verbatim quote from the client's original text or extracted attachment.
-- A deterministic, non-AI verifier checks every quote against the canonical source and automatically downgrades unverified claims.
-- Unresolved scope items in the final brief and checklist are strictly locked to **`"To be confirmed"`** rather than invented.
+BriefReady is a zero-assumption requirement auditing and specification gate for freelance developers, student builders, and product studios. It turns ambiguous client emails, chat threads, regional-language voice notes, screenshots, and PDFs into a quote-verified project brief—separating **Confirmed** facts from **Unclear** subjectivity and **Missing** decisions before you write a single line of code.
 
 ---
 
-## 2. Completed Round 2 Features
+## Judge Demo Account & Quick Access
 
-- **Side-by-Side Split Review Workspace (`[ 01 ] // LIVE WORKSPACE`):** Left pane (`01 // CLIENT REQUEST SOURCE`) pairs with a 3-tab structured review pane (`Requirement Audit`, `Editable Brief & Checklist`, `Client Questions`), pre-populated with a realistic sample so judges can inspect the full workflow immediately.
-- **Text + In-Memory Attachment Extraction (`<= 3.0 MB`):** Accepts `PNG`, `JPG`, `WEBP`, and `PDF` uploads (1 file per scan, encoded in memory via `FileReader` and never written to disk), displaying extracted text inside a collapsible `"Extracted Attachment Text"` drawer.
-- **Verbatim-Quoted Requirement Audit:** Classifies requirements across `Deliverables`, `Features`, `Constraints`, `Dates`, and `Responsibilities` into `Confirmed`, `Unclear`, and `Missing` filterable cards with verbatim quote boxes.
-- **Vague-Term & Open-Decision Detector:** Flags subjective adjectives and unbounded timelines (e.g., `"modern"`, `"quickly"`, `"clean"`, `"ASAP"`) alongside `High` / `Medium` open decisions.
-- **Deterministic "No-Guess Guarantee" Quote Auditor:** Non-AI backend verification helper (`verifyQuotesAgainstSource`) normalizes smart quotes, dashes, and whitespace, downgrades unverified `Confirmed` items to `"Unclear"` (`autoDowngraded: true`), and updates the workspace badge dynamically (`100% QUOTES VERIFIED` or `<N> AUTO-DOWNGRADED TO UNCLEAR`).
-- **Inline-Editable Brief & `"To be confirmed"` Checklist:** Edit project title, summary, deliverables, features, constraints, timeline, responsibilities, and checklist items in place, or reset unresolved fields to `"To be confirmed"`.
-- **Zero-Token Client-Side Multi-Format Exports:** Export edited briefs directly in the browser to `.docx`, `.pdf`, and `.md`, or copy formatted Markdown via `"Copy Brief"`.
-- **Prioritised Plain-Text Client Questions:** Generates `HIGH` / `MEDIUM` numbered clarification questions with a dedicated `"Copy Questions as Plain Text"` button and confirmation feedback (no file download clutter).
-- **Zero-Storage BYOK Mode:** Supports a shared demo pipeline or a personal Gemini API key supplied via the `API KEY` modal (`x-gemini-api-key` header), stored strictly in React memory for the active tab (never `localStorage`, `sessionStorage`, or cookies).
+Judges can evaluate the complete Round 3 workflow immediately via the **4-Mode Access Portal**:
+
+| Access Mode | Credentials / Behavior |
+| :--- | :--- |
+| **Judge / Demo Tester (1-Click)** | **Email:** `tester@briefready.demo` · **Password:** `BriefReady@2026` *(or click **`1-CLICK LOGIN AS TESTER →`** to auto-seed 3 realistic briefs in MongoDB Atlas)* |
+| **Sign In / Create Account** | Full `bcryptjs` + JWT (`7d`) authentication backed by MongoDB Atlas for saving, updating, and versioning briefs |
+| **Guest Mode** | Instant stateless workspace with zero database persistence (`localStorage` cleared on entry) |
 
 ---
 
-## 3. Architecture & Technical Decisions
+## Complete List of Shipped Features (Round 2 + Round 3)
+
+- **Dedicated Homepage (`/`) & Focused Workbench (`/workspace`):** Connected by a GPU-accelerated `0.42s` 3-strip editorial curtain wipe (`PageTransition.jsx`) across every Access Portal entry and clickable brand logo navigation.
+- **Verbatim-Quoted Requirement Audit:** Audits requests across 5 mandatory categories (`Deliverables`, `Features`, `Constraints`, `Dates`, `Responsibilities`) into filterable `Confirmed`, `Unclear`, and `Missing` cards.
+- **Deterministic "No-Guess Guarantee" Quote Verifier (`verifyQuotesAgainstSource`):** Normalizes smart quotes, typographic dashes, and whitespace in non-AI code; automatically downgrades any unverified `Confirmed` quote to `Unclear` (`autoDowngraded: true`) and updates the top `NO-GUESS GUARANTEE` badge dynamically.
+- **Vague-Term & Open-Decision Detector:** Quarantines subjective phrases (`"modern"`, `"clean"`, `"quickly"`, `"ASAP"`, `"fast sync"`) with exact quotes and `High`/`Medium` impact decisions.
+- **Multimodal Attachments (`≤ 3.0 MB`):** Supports `PNG`, `JPG`, `WEBP`, `PDF`, and audio (`WEBM`, `MP4`, `MPEG`, `WAV`, `OGG`) processed strictly in memory via `@google/genai` `inlineData`, surfacing extracted text inside the collapsible `"Extracted Attachment Text"` drawer.
+- **Inline-Editable Brief & `"To be confirmed"` Checklist:** Edit project title, summary, deliverables, features, constraints, timeline, responsibilities, and checklist items directly in place, or reset unresolved fields to `"To be confirmed"`.
+- **Zero-Token Client-Side Exports:** Generate `.DOCX` (`docx`), `.PDF` (`jsPDF`), and `.MD` (`Blob`) files 100% in the browser without consuming AI tokens, plus one-click `"Copy Brief"` and plain-text `"Copy Questions as Plain Text"`.
+- **Zero-Storage BYOK Mode:** Enter a personal Gemini API key in the `API KEY` modal (kept strictly in React tab memory, forwarded via `x-gemini-api-key`, never logged or stored in `localStorage`).
+
+---
+
+## Three Round 3 Improvements Delivered
+
+1. **Living Brief (`v1 → v2` Client-Reply Reconciliation & Diff):**
+   - Paste a client's email or chat reply into **`RECONCILE CLIENT REPLY (LIVING BRIEF)`** (`mode: "reconcile"` in `api/analyze.js`).
+   - Gemini promotes resolved `Unclear` / `Missing` requirements to `Confirmed` with new verbatim quotes, replaces `"To be confirmed"` brief/checklist entries, removes answered questions, runs `verifyQuotesAgainstSource()`, computes a deterministic `changeLog`, and displays a **`WHAT CHANGED (v1 → v2)`** diff banner while auto-saving the incremented version to MongoDB Atlas.
+2. **Optional Authentication & Persistent MongoDB Atlas History (`api/auth.js`, `api/history.js`, `api/_db.js`):**
+   - Adds `bcryptjs` + JWT (`7d`) sign-up/sign-in alongside stateless Guest Mode and the auto-seeded Demo Tester account.
+   - Logged-in sessions auto-save live `/api/analyze` scans, support **`SAVE CHANGES`** inline updates, and browse/load/delete versioned briefs inside **`HistoryDrawer.jsx`**.
+3. **Multilingual Regional-Language Input & Dual-Engine Voice-to-Text Capture:**
+   - Voice toolbar supporting `English (India) · en-IN`, `Hindi · hi-IN`, `Telugu · te-IN`, `Tamil · ta-IN`, and `Kannada · kn-IN` via:
+     - **`LIVE DICTATE`:** Browser Web Speech API (`SpeechRecognition` / `webkitSpeechRecognition`) appending spoken words live.
+     - **`RECORD VOICE NOTE`:** `MediaRecorder` audio capture (`≤ 3.0 MB`) transcribed verbatim in Stage 1 via `@google/genai`.
+   - Rule 8 of `BRIEFREADY_SYSTEM_INSTRUCTION` generates clear English audits while preserving exact original-script substrings in `exactQuote` so deterministic quote verification succeeds on mixed/regional-script inputs.
+
+---
+
+## Technical Architecture & Implementation Summary
 
 ```text
-┌─────────────────────────────────────────────────────────────────────────┐
-│ FRONTEND (Vite + React + Tailwind CSS v4 + Framer Motion + Lucide)     │
-│  • Hero scroll-linked ticker ribbons (useScroll / useTransform)         │
-│  • Workspace split bench + FileReader base64 attachment encoder         │
-│  • In-memory BYOK ApiKeyModal (x-gemini-api-key header)                 │
-│  • Zero-token client-side exporters: docx (.docx), jsPDF (.pdf), Blob   │
-└───────────────────────────────────┬─────────────────────────────────────┘
-                                    │ POST /api/analyze (JSON <= 3.0 MB)
-                                    ▼
-┌─────────────────────────────────────────────────────────────────────────┐
-│ VERCEL SERVERLESS FUNCTION (api/analyze.js · ES Module · maxDuration 30)│
-│  Stage 0: MIME & decoded size validation (PNG/JPG/WEBP/PDF <= 3.0 MB)   │
-│  Stage 1: Source normalization (pdf-parse v2 PDFParse / Gemini OCR)     │
-│  Stage 2: @google/genai structured JSON extraction                      │
-│           Primary: gemini-3.8-flash ──► Fallback: gemini-3.5-flash-lite │
-│  Stage 3: Deterministic verifyQuotesAgainstSource() non-AI quote gate   │
-└─────────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────────┐
+│ FRONTEND (React 19 + Vite 8 + Tailwind CSS v4 + Framer Motion + Lucide)     │
+│  • `/` Landing (`Navbar`, `Hero`, `HowItWorks`, `Capabilities`, `About`)     │
+│  • `/workspace` Workbench (`Workspace.jsx`, `HistoryDrawer.jsx`)            │
+│  • 4-Mode `AccessPortalModal.jsx` + `0.42s` 3-strip `PageTransition.jsx`    │
+│  • Zero-token client-side exporters: `docx`, `jspdf`, Markdown `Blob`       │
+└──────────────────────────┬───────────────────────────┬──────────────────────┘
+                           │ POST /api/analyze         │ /api/auth & /api/history
+                           ▼                           ▼
+┌────────────────────────────────────────┐ ┌──────────────────────────────────┐
+│ `api/analyze.js` (Vercel ESM Function) │ │ `api/auth.js` & `api/history.js` │
+│  • Fast 2-key + 3-model failover:      │ │  • Shared `api/_db.js` cache     │
+│    Keys: BYOK -> Primary -> Backup     │ │  • `User` & `Brief` schemas      │
+│    Models: gemini-4-hydrogen ->        │ │  • `bcryptjs` + JWT (`7d`)       │
+│            gemini-3.8-flash ->         │ │  • Auto-seeded Demo Tester       │
+│            gemini-3.5-flash-lite       │ │    (`api/_seedBriefs.js`)       │
+│  • Stage 1: Image/PDF/Audio `inlineData`│ └──────────────┬───────────────────┘
+│  • Stage 2: Strict JSON schema         │                │
+│  • Stage 3: `verifyQuotesAgainstSource`│                ▼
+│             + `computeBriefChangeLog`  │       MongoDB Atlas Cluster
+└────────────────────────────────────────┘
 ```
 
-### Key Technical Choices
-1. **Vite + React (`.jsx` / `.js`) + Tailwind CSS + Framer Motion:** Fast bundle output with a crisp neo-editorial design system (`#F1EDE3`, `#142139`, `#1D2E4D`, `#E91C25`, `#F0A0B0`, `#D4E96F`, `#FFFFFF`) and hardware-accelerated scroll choreography.
-2. **Vercel Serverless Proxy (`api/analyze.js` & `vercel.json`):** Keeps server demo keys off the client, enforces `maxDuration: 30` for multimodal OCR + extraction, and applies locked `BRIEFREADY_SYSTEM_INSTRUCTION` + determinism guardrails (`temperature: 0.1`, `maxOutputTokens: 8192`, `40,000`-character `canonicalSourceText` cap with `sourceTruncated` reporting, `gemini-3.8-flash` → `gemini-3.5-flash-lite` failover, and deterministic `verifyQuotesAgainstSource` quote-grounding audit) behind honest HTTP status codes (`400`, `401`/`403`, `429`, `503`).
-3. **Zero-Token Client-Side Exports (`docx` + `jspdf` + `Blob`):** Document generation runs 100% in browser memory from the user's live edited state. Calling an LLM to reformat `.md`, `.docx`, or `.pdf` files would waste Gemini quota, add latency, and risk hallucinating edits the user didn't approve.
+### Fast Failover & Security Guardrails
+- **Ordered Key Rotation (`api/analyze.js`):** Deduplicated key order `req.headers['x-gemini-api-key']` → `process.env.GEMINI_API_KEY` → `process.env.GEMINI_API_KEY_BACKUP`. On `429` / `503`, rotates immediately to the backup key and lighter fallback model with zero sleep delays (capped under `~6s` on quota errors), returning `429 QUOTA_EXHAUSTED` with a direct **`ADD YOUR OWN GEMINI KEY →`** prompt if all server keys are busy.
+- **Serverless Function Count:** Shared MongoDB and seed modules are prefixed with `_` (`api/_db.js`, `api/_seedBriefs.js`) so Vercel deploys only 3 serverless endpoints (`api/analyze.js`, `api/auth.js`, `api/history.js`).
 
 ---
 
-## 4. Explanation of Changes from Round 1 Plan
+## Local Clone-and-Run Setup
 
-During Round 2 execution, Team FTS.19 made two deliberate scope adjustments to maximize evaluation reliability and practical utility:
-
-1. **MongoDB Atlas Persistence & User Login Deferred to Round 3:**
-   Instead of gating the application behind signup forms and database sessions, Round 2 ships as a **zero-friction, stateless guest workspace**. Judges can test the full extraction and quote-verification pipeline immediately without creating accounts, while client requests and attachments remain strictly zero-storage in memory.
-2. **Client-Side `.docx` / `.pdf` / `.md` Exports & Image/PDF Attachments Promoted into Round 2:**
-   Real client requests frequently arrive as WhatsApp screenshots, design notes, or PDF RFPs, and freelancers need an exportable handoff document right away. Promoting multimodal `PNG`/`JPG`/`WEBP`/`PDF` ingestion and offline `docx` / `jspdf` / `.md` exports into Round 2 made the core end-to-end workflow immediately shippable.
-
----
-
-## 5. Planned Round 3 Improvements (Non-Cosmetic)
-
-1. **Living Brief (`v1 → v2` Diff & Auto-Promotion):**
-   Paste a client's follow-up reply to the generated clarification questions and automatically promote `"To be confirmed"` fields to `Confirmed` with a visible `v1 → v2` change diff and new quote citations.
-2. **User Accounts & Persistent History (MERN + MongoDB Atlas):**
-   Introduce optional authentication alongside Guest Mode so agencies and repeat freelancers can save client briefs, track version history, and maintain verifiable scope audit trails.
-3. **Multilingual / Regional-Language Input & Voice-to-Text Capture:**
-   Accept client messages in regional languages or spoken voice notes, transcribe/translate them into a traceable canonical source, and output verified English briefs with dual-language quote anchors.
-
----
-
-## 6. Team FTS.19 Contributions (NIAT · 2nd Year)
-
-| Member | Role | Exact Round 2 Contributions |
-| :--- | :--- | :--- |
-| **Viswajith Reddy Panduga** | Team Leader, AI & Backend Developer | Gemini extraction pipeline (`@google/genai`), deterministic No-Guess quote verifier (`verifyQuotesAgainstSource`), BYOK & failover architecture, Vercel deployment (`vercel.json`, `/api/analyze`). |
-| **Kanna Vamshi Krishna** | Frontend & UX Developer | Kinetic editorial UI, split-screen review workspace (`Workspace.jsx`), inline brief & checklist editor, client-side multi-format exports (`docx`, `jspdf`, `.md`). |
-| **Charan Teja** | Research, Testing & Documentation Lead | Freelancer user feedback, vague-prompt edge-case testing, Round 2 technical documentation, architecture writeup & disclosures. |
-
----
-
-## 7. Mandatory Disclosures
-
-- **AI Inference API:** Uses the Google Gemini API via the official `@google/genai` SDK (`gemini-3.8-flash` primary, `gemini-3.5-flash-lite` fallback).
-- **Open-Source Packages (`package.json`):**
-  - `react`, `react-dom`, `vite`, `@vitejs/plugin-react`
-  - `tailwindcss`, `@tailwindcss/vite`
-  - `framer-motion`, `lucide-react`
-  - `@google/genai`, `pdf-parse`, `docx`, `jspdf`
-- **AI Tooling Disclosure:** **Google Antigravity**, **Claude**, and **Gemini** were used during architecture planning, UI/component implementation, and verification. All generated code, schemas, and deterministic verification logic were reviewed and validated by Team FTS.19.
-
----
-
-## 8. Setup & Deployment Guide
-
-### Local Development
-1. **Install dependencies:**
+1. **Clone the repository and install dependencies:**
    ```bash
+   git clone https://github.com/viswajithpanduga1607/briefready_codeastra.git
+   cd briefready_codeastra
    npm install
    ```
-2. **Configure environment variables** (create `.env` or `.env.local` for serverless testing; never commit secrets):
+2. **Create `.env.local` (or `.env`) in the project root:**
    ```env
    GEMINI_API_KEY=your_primary_gemini_api_key
-   GEMINI_API_KEY_BACKUP=optional_backup_gemini_api_key
+   GEMINI_API_KEY_BACKUP=your_secondary_project_gemini_api_key
+   MONGODB_URI=your_mongodb_atlas_connection_string
+   JWT_SECRET=your_random_jwt_signing_secret
    ```
 3. **Run locally:**
-   - For frontend UI development:
+   - **Vite dev server** (includes local `/api/analyze`, `/api/auth`, and `/api/history` middleware in `vite.config.js`):
      ```bash
      npm run dev
      ```
-   - For full-stack testing including `/api/analyze` locally (recommended):
+   - **Or Vercel CLI local runtime:**
      ```bash
      npx vercel dev
      ```
-4. **Lint & production build check:**
+4. **Lint & production build:**
    ```bash
    npm run lint
    npm run build
    ```
 
-### Deploying to Vercel
-1. Push this repository to GitHub (or import directly into Vercel).
-2. In Vercel Project Settings → **Environment Variables**, add `GEMINI_API_KEY` (and optionally `GEMINI_API_KEY_BACKUP`).
-3. Deploy — `vercel.json` automatically configures `api/**/*.js` (`maxDuration: 30`) and SPA routing rewrites.
+---
+
+## End-to-End Testing Summary & Known Limitations
+
+### Verified Journeys & Automated Checks
+- **Lint & Bundle:** `npm run lint` (`oxlint`) passes with `0 warnings` and `0 errors` across all 21 source files; `npm run build` (`vite build`) produces clean production chunks.
+- **Backend Unit Assertions:** Verified `verifyQuotesAgainstSource()` (including regional-script Telugu/English substring preservation and auto-downgrade of hallucinated quotes), `computeBriefChangeLog()` (`Missing`/`Unclear`/`To be confirmed` → `Confirmed` tracking), `decodeAndValidateAttachment()` (MIME & `3.0 MB` caps), `QUOTA_EXHAUSTED` failover handling, and JWT/missing-`MONGODB_URI` validation on `api/auth.js` and `api/history.js`.
+- **Client Exports:** Verified Markdown `Blob`, `docx` (`Packer.toBuffer`), and `jsPDF` output generation client-side.
+
+### Known Limitations
+- **Payload & Source Caps:** Uploaded images, PDFs, and recorded voice notes are strictly capped at `3.0 MB` (`1` file per scan), and `canonicalSourceText` is capped at `40,000` characters (`sourceTruncated: true` surfaced in UI) to stay within free-tier TPM limits and Vercel's `30s` serverless timeout.
+- **Browser Speech API Support:** `LIVE DICTATE` depends on `window.SpeechRecognition || window.webkitSpeechRecognition` (available in Chromium-based browsers); unsupported browsers gracefully disable live dictation and route users to `RECORD VOICE NOTE` for Gemini audio transcription.
+- **Shared Key Quota:** Free-tier shared Gemini keys can rate-limit under concurrent judge traffic; BYOK (`API KEY` modal) bypasses shared limits immediately.
+
+---
+
+## Team FTS.19 Contributions (NIAT · 2nd Year)
+
+| Member | Role | Round 2 & Round 3 Contributions |
+| :--- | :--- | :--- |
+| **Viswajith Reddy Panduga** | Team Leader — AI, Backend & Cloud Architecture | Built the Gemini structured extraction pipeline (`@google/genai`), deterministic No-Guess quote verifier, Living Brief `v1 → v2` reconciliation engine, MongoDB Atlas auth/history APIs, 2-key + model failover, and Vercel deployment. |
+| **Kanna Vamshi Krishna** | Frontend & UX Engineering | Built the kinetic editorial interface, split-screen workspace, 4-mode Access Portal, `0.42s` GPU page transitions, dual voice-to-text capture bar, inline brief/checklist editor, and zero-token `.DOCX`/`.PDF`/`.MD` exporters. |
+| **Charan Teja** | Research, QA Testing & Documentation | Designed vague-request & regional-language edge-case tests, validated end-to-end user journeys, gathered peer usability feedback, and authored the Round 3 documentation, roadmap, and disclosures. |
+
+---
+
+## Mandatory Disclosures
+
+- **AI Inference & Cloud Services:** Uses the Google Gemini API (`@google/genai`), MongoDB Atlas (`mongoose`), and Vercel Serverless Functions (`vercel.json`).
+- **Open-Source Packages:** `react`, `react-dom`, `vite`, `@vitejs/plugin-react`, `tailwindcss`, `@tailwindcss/vite`, `framer-motion`, `lucide-react`, `@google/genai`, `mongoose`, `bcryptjs`, `jsonwebtoken`, `docx`, `jspdf`.
+- **AI Assistance Disclosure:** **Google Antigravity**, **Claude**, and **Gemini** were used during architecture planning, UI/component engineering, debugging, and documentation review. All code, schemas, and deterministic verification gates were inspected and validated by Team FTS.19.

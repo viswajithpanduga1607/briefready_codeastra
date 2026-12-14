@@ -270,23 +270,27 @@ function decodeAndValidateAttachment(attachment) {
   };
 }
 
+const MAX_FAILOVER_ELAPSED_MS = 5500; // Keep quota failover under ~6s with zero sleep delays
+
 function resolveApiKeyCandidates(req) {
   const headerRaw = req.headers?.['x-gemini-api-key'];
   const userKey = Array.isArray(headerRaw) ? headerRaw[0]?.trim() : headerRaw?.trim();
 
-  if (userKey) {
-    return {
-      keySource: 'user',
-      keys: [userKey],
-    };
-  }
-
-  const sharedKeys = [
+  // Ordered unique non-empty keys: user BYOK -> GEMINI_API_KEY -> GEMINI_API_KEY_BACKUP
+  const seen = new Set();
+  const keys = [];
+  for (const candidate of [
+    userKey,
     process.env.GEMINI_API_KEY?.trim(),
     process.env.GEMINI_API_KEY_BACKUP?.trim(),
-  ].filter(Boolean);
+  ]) {
+    if (candidate && !seen.has(candidate)) {
+      seen.add(candidate);
+      keys.push(candidate);
+    }
+  }
 
-  if (sharedKeys.length === 0) {
+  if (keys.length === 0) {
     throw createHttpError(
       400,
       'MISSING_API_KEY',
@@ -295,8 +299,9 @@ function resolveApiKeyCandidates(req) {
   }
 
   return {
-    keySource: 'shared',
-    keys: sharedKeys,
+    keySource: userKey ? 'user' : 'shared',
+    hasUserKey: Boolean(userKey),
+    keys,
   };
 }
 
@@ -313,7 +318,7 @@ function classifyGeminiError(err) {
   ) {
     return {
       statusCode: 429,
-      code: 'GEMINI_QUOTA_EXCEEDED',
+      code: 'QUOTA_EXHAUSTED',
       error: message,
     };
   }
@@ -356,31 +361,71 @@ function classifyGeminiError(err) {
   };
 }
 
-function isRetryableError(classified, keySource) {
+function isRetryableError(classified, { isUserPrimaryKey }) {
   if (classified.code === 'GEMINI_INVALID_API_KEY') {
-    return keySource === 'shared';
+    return !isUserPrimaryKey;
+  }
+  if (classified.code === 'GEMINI_BAD_REQUEST') {
+    return false;
   }
   return true;
 }
 
-async function executeWithFailover({ keys, keySource, models, runAttempt }) {
-  let lastError = null;
+/**
+ * Fast zero-sleep failover across unique keys and model tiers.
+ * On 429/503, rotates immediately to the backup key and lighter fallback model
+ * within a ~6-second ceiling so serverless invocations never stall.
+ */
+async function executeWithFailover({ keys, hasUserKey, models, runAttempt }) {
+  const clients = keys.map((apiKey) => new GoogleGenAI({ apiKey }));
+  const startedAt = Date.now();
+  const attempted = new Set();
 
-  for (const apiKey of keys) {
-    const ai = new GoogleGenAI({ apiKey });
-
-    for (const model of models) {
-      try {
-        return await runAttempt(ai, model);
-      } catch (err) {
-        const classified = classifyGeminiError(err);
-        lastError = classified;
-
-        if (!isRetryableError(classified, keySource)) {
-          throw createHttpError(classified.statusCode, classified.code, classified.error);
-        }
+  // Build initial ordered rotation:
+  // (key0, model0) -> (key1, model1) -> (key0, model1) -> (key1, model2) -> ...
+  const schedule = [];
+  for (let m = 0; m < models.length; m += 1) {
+    for (let k = 0; k < keys.length; k += 1) {
+      const kIdx = (k + m) % keys.length;
+      const keyPairId = `${kIdx}:${m}`;
+      if (!attempted.has(keyPairId)) {
+        attempted.add(keyPairId);
+        schedule.push([kIdx, m]);
       }
     }
+  }
+
+  let lastError = null;
+  let quotaHits = 0;
+
+  for (const [kIdx, mIdx] of schedule) {
+    if (quotaHits > 0 && Date.now() - startedAt > MAX_FAILOVER_ELAPSED_MS) {
+      break;
+    }
+
+    try {
+      return await runAttempt(clients[kIdx], models[mIdx]);
+    } catch (err) {
+      const classified = classifyGeminiError(err);
+      lastError = classified;
+
+      if (classified.code === 'QUOTA_EXHAUSTED') {
+        quotaHits += 1;
+      }
+
+      const isUserPrimaryKey = hasUserKey && kIdx === 0;
+      if (!isRetryableError(classified, { isUserPrimaryKey })) {
+        throw createHttpError(classified.statusCode, classified.code, classified.error);
+      }
+    }
+  }
+
+  if (lastError?.code === 'QUOTA_EXHAUSTED' || lastError?.statusCode === 429) {
+    throw createHttpError(
+      429,
+      'QUOTA_EXHAUSTED',
+      "Shared server API keys are currently busy or rate-limited. Click 'API KEY' at the top right to paste your own free Gemini API key and continue immediately."
+    );
   }
 
   throw createHttpError(
@@ -394,7 +439,7 @@ async function executeWithFailover({ keys, keySource, models, runAttempt }) {
  * Stage 1 — Unified Multimodal Extraction & Voice Transcription via @google/genai inlineData.
  * Extracts text verbatim from PDFs, images, and audio recordings (preserving regional scripts).
  */
-async function extractAttachmentTextWithGemini({ rawBase64, mimeType, keys, keySource }) {
+async function extractAttachmentTextWithGemini({ rawBase64, mimeType, keys, hasUserKey }) {
   let promptText =
     'Extract ALL visible text from this image verbatim, preserving wording, numbers, dates, and list items. Output only the extracted plain text with no commentary.';
 
@@ -408,7 +453,7 @@ async function extractAttachmentTextWithGemini({ rawBase64, mimeType, keys, keyS
 
   return executeWithFailover({
     keys,
-    keySource,
+    hasUserKey,
     models: EXTRACTION_OCR_MODELS,
     runAttempt: async (ai, model) => {
       const response = await ai.models.generateContent({
@@ -698,7 +743,7 @@ export default async function handler(req, res) {
     const mode = typeof body?.mode === 'string' ? body.mode.trim().toLowerCase() : 'analyze';
 
     currentStage = 'key_resolution';
-    const { keySource, keys } = resolveApiKeyCandidates(req);
+    const { keySource, hasUserKey, keys } = resolveApiKeyCandidates(req);
 
     // =========================================================================
     // LIVING BRIEF RECONCILIATION MODE (`mode === "reconcile"`)
@@ -741,7 +786,7 @@ export default async function handler(req, res) {
       currentStage = 'stage_2_reconcile_extraction';
       const rawReconciled = await executeWithFailover({
         keys,
-        keySource,
+        hasUserKey,
         models: ANALYSIS_MODEL_CASCADE,
         runAttempt: async (ai, model) => {
           const response = await ai.models.generateContent({
@@ -830,7 +875,7 @@ ${updatedCanonicalSource}
         rawBase64: validated.rawBase64,
         mimeType: validated.mimeType,
         keys,
-        keySource,
+        hasUserKey,
       });
     }
 
@@ -857,7 +902,7 @@ ${updatedCanonicalSource}
     currentStage = 'stage_2_structured_extraction';
     const rawAnalysis = await executeWithFailover({
       keys,
-      keySource,
+      hasUserKey,
       models: ANALYSIS_MODEL_CASCADE,
       runAttempt: async (ai, model) => {
         const response = await ai.models.generateContent({

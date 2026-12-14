@@ -1522,7 +1522,7 @@ export default function Workspace({
                     className="mt-3 inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-1.5 font-mono-tech text-[11px] font-bold text-[#142139] hover:bg-[#FFFFFF]"
                   >
                     <KeyRound className="h-3.5 w-3.5" />
-                    Add Your Own Key
+                    ADD YOUR OWN GEMINI KEY →
                   </button>
                 )}
               </div>
