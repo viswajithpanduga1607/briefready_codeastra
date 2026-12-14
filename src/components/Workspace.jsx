@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
@@ -11,19 +11,26 @@ import {
   Copy,
   Download,
   FileUp,
+  GitCompare,
   HelpCircle,
   History,
   KeyRound,
+  Languages,
   Loader2,
   Lock,
   LogOut,
+  Mic,
+  MicOff,
   Plus,
   Quote,
+  Radio,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Square,
   Trash2,
   UserCheck,
+  Volume2,
 } from 'lucide-react';
 import {
   SAMPLE_API_RESPONSE,
@@ -43,6 +50,11 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/jpeg',
   'image/webp',
   'application/pdf',
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/ogg',
 ]);
 
 const EXTENSION_TO_MIME = {
@@ -51,7 +63,27 @@ const EXTENSION_TO_MIME = {
   jpeg: 'image/jpeg',
   webp: 'image/webp',
   pdf: 'application/pdf',
+  webm: 'audio/webm',
+  m4a: 'audio/mp4',
+  mp4: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  wav: 'audio/wav',
+  ogg: 'audio/ogg',
 };
+
+const VOICE_LANGUAGES = [
+  { code: 'en-IN', label: 'English (India) · en-IN' },
+  { code: 'hi-IN', label: 'Hindi · hi-IN' },
+  { code: 'te-IN', label: 'Telugu · te-IN' },
+  { code: 'ta-IN', label: 'Tamil · ta-IN' },
+  { code: 'kn-IN', label: 'Kannada · kn-IN' },
+];
+
+function formatDuration(seconds) {
+  const mins = String(Math.floor(seconds / 60)).padStart(2, '0');
+  const secs = String(seconds % 60).padStart(2, '0');
+  return `${mins}:${secs}`;
+}
 
 const AUDIT_FILTERS = ['All', 'Confirmed', 'Unclear', 'Missing'];
 
@@ -80,13 +112,14 @@ function readFileAsBase64Payload(file) {
       const commaIndex = dataUrl.indexOf(',');
       const base64Data = commaIndex >= 0 ? dataUrl.slice(commaIndex + 1) : dataUrl;
       const ext = file.name.split('.').pop()?.toLowerCase() || '';
-      const mimeType = file.type || EXTENSION_TO_MIME[ext] || '';
+      const rawType = (file.type || EXTENSION_TO_MIME[ext] || '').split(';')[0].trim().toLowerCase();
 
       resolve({
         name: file.name,
-        mimeType,
+        mimeType: rawType,
         base64Data,
         sizeKb: (file.size / 1024).toFixed(1),
+        isAudio: rawType.startsWith('audio/'),
       });
     };
     reader.onerror = () => {
@@ -178,7 +211,231 @@ export default function Workspace({
       : 'PRE-LOADED SAMPLE VERIFIED'
   );
 
+  // Living Brief reconciliation state (tracks cumulative canonical source & v1 -> v2 diff)
+  const [canonicalBaseSource, setCanonicalBaseSource] = useState(() => {
+    const baseReq = initialBriefEntry?.requestText ?? SAMPLE_REQUEST_TEXT;
+    const baseAttach = initialBriefEntry?.extractedAttachmentText || '';
+    return [
+      baseReq ? `CLIENT REQUEST TEXT:\n${baseReq}` : '',
+      baseAttach ? `ATTACHMENT TEXT:\n${baseAttach}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  });
+  const [isReconcileOpen, setIsReconcileOpen] = useState(false);
+  const [clientReplyText, setClientReplyText] = useState('');
+  const [isReconciling, setIsReconciling] = useState(false);
+  const [diffResult, setDiffResult] = useState(null);
+
+  // Dual-Engine Voice Capture state (Browser Web Speech API + MediaRecorder Audio Note)
+  const [voiceLang, setVoiceLang] = useState('en-IN');
+  const [isDictating, setIsDictating] = useState(false);
+  const [interimTranscript, setInterimTranscript] = useState('');
+  const [isRecordingAudio, setIsRecordingAudio] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+
   const fileInputRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const mediaRecorderRef = useRef(null);
+  const audioStreamRef = useRef(null);
+  const recordingTimerRef = useRef(null);
+
+  const speechSupported =
+    typeof window !== 'undefined' &&
+    Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  const mediaRecordSupported =
+    typeof navigator !== 'undefined' &&
+    Boolean(navigator.mediaDevices?.getUserMedia && typeof MediaRecorder !== 'undefined');
+
+  // Cleanup active voice engines on unmount
+  useEffect(() => {
+    return () => {
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      }
+      if (recordingTimerRef.current) {
+        clearInterval(recordingTimerRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // Ignore stop errors
+        }
+      }
+      if (audioStreamRef.current) {
+        audioStreamRef.current.getTracks().forEach((track) => track.stop());
+      }
+    };
+  }, []);
+
+  /**
+   * Button 1: LIVE DICTATE via Browser Web Speech API (continuous + interimResults).
+   */
+  const handleToggleDictate = () => {
+    if (!speechSupported) return;
+
+    if (isDictating && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setIsDictating(false);
+      setInterimTranscript('');
+      return;
+    }
+
+    setApiError(null);
+    const SpeechRecognitionCtor =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    const recognition = new SpeechRecognitionCtor();
+    recognition.lang = voiceLang;
+    recognition.continuous = true;
+    recognition.interimResults = true;
+
+    recognition.onresult = (event) => {
+      let finalChunk = '';
+      let interimChunk = '';
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const transcript = event.results[i][0]?.transcript || '';
+        if (event.results[i].isFinal) {
+          finalChunk += transcript;
+        } else {
+          interimChunk += transcript;
+        }
+      }
+
+      if (finalChunk.trim()) {
+        setRequestText((prev) => {
+          const trimmedPrev = prev.trimEnd();
+          return trimmedPrev ? `${trimmedPrev} ${finalChunk.trim()}` : finalChunk.trim();
+        });
+      }
+      setInterimTranscript(interimChunk.trim());
+    };
+
+    recognition.onerror = (event) => {
+      setIsDictating(false);
+      setInterimTranscript('');
+      if (event.error && event.error !== 'aborted') {
+        setApiError({
+          message: `Speech dictation error (${event.error}). Try RECORD VOICE NOTE for Gemini audio transcription.`,
+          code: 'SPEECH_RECOGNITION_ERROR',
+          showByokPrompt: false,
+        });
+      }
+    };
+
+    recognition.onend = () => {
+      setIsDictating(false);
+      setInterimTranscript('');
+    };
+
+    recognitionRef.current = recognition;
+    recognition.start();
+    setIsDictating(true);
+  };
+
+  /**
+   * Button 2: RECORD VOICE NOTE via MediaRecorder (audio/webm or audio/mp4 <= 3.0 MB).
+   */
+  const handleToggleRecordVoiceNote = async () => {
+    if (!mediaRecordSupported) return;
+
+    if (isRecordingAudio && mediaRecorderRef.current) {
+      mediaRecorderRef.current.stop();
+      return;
+    }
+
+    setApiError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioStreamRef.current = stream;
+
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm')
+        ? 'audio/webm'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+          ? 'audio/mp4'
+          : '';
+
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      const chunks = [];
+      const startedAt = Date.now();
+      setRecordingSeconds(0);
+
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds(Math.floor((Date.now() - startedAt) / 1000));
+      }, 500);
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          chunks.push(e.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        if (recordingTimerRef.current) {
+          clearInterval(recordingTimerRef.current);
+          recordingTimerRef.current = null;
+        }
+        stream.getTracks().forEach((track) => track.stop());
+        audioStreamRef.current = null;
+        setIsRecordingAudio(false);
+
+        const durationSec = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        const rawMime = (recorder.mimeType || preferredMime || 'audio/webm')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        const ext = rawMime.includes('mp4') ? 'm4a' : 'webm';
+        const blob = new Blob(chunks, { type: rawMime });
+
+        if (blob.size > MAX_FILE_BYTES) {
+          setApiError({
+            message: 'Recorded voice note exceeds 3.0 MB limit. Keep voice clips shorter.',
+            code: 'ATTACHMENT_TOO_LARGE',
+            showByokPrompt: false,
+          });
+          return;
+        }
+
+        const file = new File([blob], `voice-note-${durationSec}s.${ext}`, { type: rawMime });
+        try {
+          const payload = await readFileAsBase64Payload(file);
+          setAttachment({
+            ...payload,
+            isAudio: true,
+            durationSec,
+          });
+          setExtractedText(
+            `[VOICE NOTE IN MEMORY · ${payload.name} · ${formatDuration(durationSec)} · ${payload.sizeKb} KB]\nClick "ANALYZE & VERIFY BRIEF →" to transcribe verbatim via Gemini.`
+          );
+          setIsDrawerOpen(true);
+        } catch (err) {
+          setApiError({
+            message: err.message || 'Unable to encode voice note.',
+            code: 'AUDIO_ENCODE_ERROR',
+            showByokPrompt: false,
+          });
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start();
+      setIsRecordingAudio(true);
+    } catch (err) {
+      setIsRecordingAudio(false);
+      setApiError({
+        message: err?.message || 'Microphone access denied or unavailable.',
+        code: 'MIC_PERMISSION_DENIED',
+        showByokPrompt: false,
+      });
+    }
+  };
 
   /**
    * Restores the curated coffee brand sample and clears active API errors.
@@ -195,6 +452,9 @@ export default function Workspace({
     setSourceTruncated(false);
     setBriefDraft(freshSample.analysis.briefDraft);
     setChecklist(hydrateChecklist(freshSample.analysis.checklist));
+    setCanonicalBaseSource(`CLIENT REQUEST TEXT:\n${SAMPLE_REQUEST_TEXT}`);
+    setDiffResult(null);
+    setClientReplyText('');
     setStatusFilter('All');
     setActiveTab('audit');
     setLastScannedNote('SAMPLE REQUEST LOADED & VERIFIED');
@@ -208,11 +468,15 @@ export default function Workspace({
     if (!file) return;
 
     const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const inferredMime = file.type || EXTENSION_TO_MIME[ext] || '';
+    const inferredMime = (file.type || EXTENSION_TO_MIME[ext] || '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
 
     if (!ALLOWED_MIME_TYPES.has(inferredMime)) {
       setApiError({
-        message: 'Unsupported file format. Upload only PNG, JPG, WEBP, or PDF.',
+        message:
+          'Unsupported file format. Upload PNG, JPG, WEBP, PDF, or Audio (WEBM, MP4, MP3, WAV, OGG).',
         code: 'UNSUPPORTED_MIME_TYPE',
         showByokPrompt: false,
       });
@@ -338,7 +602,16 @@ export default function Workspace({
       setSourceTruncated(Boolean(data.sourceTruncated));
       setBriefDraft(structuredClone(data.analysis.briefDraft));
       setChecklist(hydrateChecklist(data.analysis.checklist));
+      setDiffResult(null);
       setStatusFilter('All');
+
+      const combinedCanonical = [
+        requestText.trim() ? `CLIENT REQUEST TEXT:\n${requestText.trim()}` : '',
+        data.extractedAttachmentText ? `ATTACHMENT TEXT:\n${data.extractedAttachmentText}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+      setCanonicalBaseSource(combinedCanonical);
 
       if (data.extractedAttachmentText) {
         setExtractedText(data.extractedAttachmentText);
@@ -393,6 +666,140 @@ export default function Workspace({
       });
     } finally {
       setIsScanning(false);
+    }
+  };
+
+  /**
+   * Living Brief Reconciliation (`mode: "reconcile"`): merges client follow-up reply
+   * with the previous brief, runs deterministic quote verification, displays v1 -> v2 diff,
+   * and auto-saves the new version to MongoDB for authenticated users.
+   */
+  const handleReconcileReply = async () => {
+    const reply = clientReplyText.trim();
+    if (!reply) return;
+
+    setIsReconciling(true);
+    setApiError(null);
+
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+      };
+      if (apiKey && apiKey.trim()) {
+        headers['x-gemini-api-key'] = apiKey.trim();
+      }
+
+      const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          mode: 'reconcile',
+          previousAnalysis: {
+            ...auditResult,
+            briefDraft,
+            checklist,
+          },
+          originalSourceText: canonicalBaseSource,
+          clientReplyText: reply,
+        }),
+      });
+
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}));
+        setApiError({
+          message: errData?.error || `HTTP ${response.status} error reconciling client reply.`,
+          code: errData?.code || `HTTP_${response.status}`,
+          stage: errData?.stage || '',
+          showByokPrompt: true,
+        });
+        return;
+      }
+
+      const data = await response.json().catch(() => null);
+      if (!data?.analysis) {
+        setApiError({
+          message: 'Reconciliation returned an empty analysis payload.',
+          code: 'INVALID_RECONCILE_RESPONSE',
+          showByokPrompt: false,
+        });
+        return;
+      }
+
+      const prevVersion = briefVersion;
+      const nextVersion = prevVersion + 1;
+      const nextHistory = [
+        ...versionHistory,
+        {
+          version: prevVersion,
+          savedAt: new Date().toISOString(),
+          projectTitle: briefDraft.projectTitle || 'Untitled Brief',
+          changeLog: data.changeLog || [],
+        },
+      ];
+
+      setAuditResult(data.analysis);
+      setVerificationStats(
+        data.verificationStats || { totalQuoted: 0, verifiedCount: 0, downgradedCount: 0 }
+      );
+      setSourceTruncated(Boolean(data.sourceTruncated));
+      setBriefDraft(structuredClone(data.analysis.briefDraft));
+      setChecklist(hydrateChecklist(data.analysis.checklist));
+      setCanonicalBaseSource(data.updatedCanonicalSource || canonicalBaseSource);
+      setBriefVersion(nextVersion);
+      setVersionHistory(nextHistory);
+      setDiffResult({
+        prevVersion,
+        nextVersion,
+        changeLog: Array.isArray(data.changeLog) ? data.changeLog : [],
+      });
+      setClientReplyText('');
+      setIsReconcileOpen(false);
+      setStatusFilter('All');
+
+      const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setLastScannedNote(`RECONCILED v${prevVersion} → v${nextVersion} · ${timeStr}`);
+
+      if (session?.token) {
+        try {
+          const saveRes = await fetch('/api/history', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${session.token}`,
+            },
+            body: JSON.stringify({
+              briefId: activeBriefId || undefined,
+              projectTitle: data.analysis.briefDraft?.projectTitle || 'Untitled Brief',
+              requestText: `${requestText.trim()}\n\n--- CLIENT FOLLOW-UP REPLY ---\n${reply}`,
+              extractedAttachmentText:
+                extractedText === SAMPLE_EXTRACTED_ATTACHMENT_TEXT ? '' : extractedText,
+              analysis: {
+                ...data.analysis,
+                verificationStats: data.verificationStats,
+              },
+              version: nextVersion,
+              versionHistory: nextHistory,
+            }),
+          });
+          const saveData = await saveRes.json().catch(() => null);
+          if (saveRes.ok && saveData?.brief?._id) {
+            setActiveBriefId(saveData.brief._id);
+            if (onHistoryChanged) {
+              onHistoryChanged();
+            }
+          }
+        } catch {
+          // Non-blocking history sync
+        }
+      }
+    } catch (err) {
+      setApiError({
+        message: err?.message || 'Network error reaching /api/analyze during reconciliation.',
+        code: 'RECONCILE_NETWORK_ERROR',
+        showByokPrompt: true,
+      });
+    } finally {
+      setIsReconciling(false);
     }
   };
 
@@ -874,6 +1281,97 @@ export default function Workspace({
               </button>
             </div>
 
+            {/* Dual-Engine Voice & Multilingual Capture Bar */}
+            <div className="mt-4 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]">
+                  <Languages className="h-3.5 w-3.5 text-[#E91C25]" />
+                  VOICE &amp; REGIONAL CAPTURE
+                </span>
+
+                <select
+                  aria-label="Voice Capture Language"
+                  value={voiceLang}
+                  onChange={(e) => setVoiceLang(e.target.value)}
+                  className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2 py-1 font-mono-tech text-[10px] font-bold normal-case text-[#142139] focus:outline-none"
+                >
+                  {VOICE_LANGUAGES.map((lang) => (
+                    <option key={lang.code} value={lang.code}>
+                      {lang.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="mt-2.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {/* Button 1: LIVE DICTATE (Web Speech API) */}
+                <button
+                  type="button"
+                  onClick={handleToggleDictate}
+                  disabled={!speechSupported || isRecordingAudio}
+                  title={
+                    speechSupported
+                      ? 'Dictate live into request box using Web Speech API'
+                      : 'Web Speech API not supported in this browser. Use RECORD VOICE NOTE instead.'
+                  }
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-2 font-mono-tech text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isDictating
+                      ? 'bg-[#E91C25] text-[#FFFFFF]'
+                      : 'bg-[#FFFFFF] text-[#142139] hover:bg-[#D4E96F]'
+                  }`}
+                >
+                  {isDictating ? (
+                    <>
+                      <span className="h-2 w-2 animate-ping rounded-full bg-[#FFFFFF]" />
+                      <MicOff className="h-3.5 w-3.5" />
+                      <span>LISTENING... (STOP)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="h-3.5 w-3.5 text-[#E91C25]" />
+                      <span>LIVE DICTATE</span>
+                    </>
+                  )}
+                </button>
+
+                {/* Button 2: RECORD VOICE NOTE (MediaRecorder -> Gemini Transcription) */}
+                <button
+                  type="button"
+                  onClick={handleToggleRecordVoiceNote}
+                  disabled={!mediaRecordSupported || isDictating}
+                  title={
+                    mediaRecordSupported
+                      ? 'Record audio clip (<= 3.0 MB) for verbatim Gemini transcription'
+                      : 'Audio recording not supported in this browser.'
+                  }
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-2 font-mono-tech text-[11px] font-bold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                    isRecordingAudio
+                      ? 'bg-[#E91C25] text-[#FFFFFF]'
+                      : 'bg-[#FFFFFF] text-[#142139] hover:bg-[#F0A0B0]'
+                  }`}
+                >
+                  {isRecordingAudio ? (
+                    <>
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-[#FFFFFF]" />
+                      <Square className="h-3 w-3 fill-current" />
+                      <span>REC {formatDuration(recordingSeconds)} (STOP)</span>
+                    </>
+                  ) : (
+                    <>
+                      <Radio className="h-3.5 w-3.5 text-[#E91C25]" />
+                      <span>RECORD VOICE NOTE</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {isDictating && interimTranscript && (
+                <p className="mt-2 rounded-[2px] border border-[#142139] bg-[#FFFFFF] px-2.5 py-1.5 font-mono-tech text-[10px] normal-case text-[#142139]/80">
+                  Live preview: {interimTranscript}
+                </p>
+              )}
+            </div>
+
             {/* Raw Request Textarea */}
             <div className="mt-4">
               <div className="mb-1.5 flex items-center justify-between">
@@ -922,7 +1420,7 @@ export default function Workspace({
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept=".png,.jpg,.jpeg,.webp,.pdf,image/png,image/jpeg,image/webp,application/pdf"
+                  accept=".png,.jpg,.jpeg,.webp,.pdf,.webm,.m4a,.mp3,.wav,.ogg,image/png,image/jpeg,image/webp,application/pdf,audio/*"
                   onChange={handleFileChange}
                   className="hidden"
                 />
@@ -931,7 +1429,7 @@ export default function Workspace({
                   DROP ATTACHMENT OR CLICK TO BROWSE
                 </p>
                 <p className="mt-1 text-xs text-[#142139]/80">
-                  Supported formats: PNG, JPG, WEBP, PDF
+                  Supported formats: PNG, JPG, WEBP, PDF, or Audio
                 </p>
               </div>
 
@@ -965,17 +1463,25 @@ export default function Workspace({
                 </div>
               )}
 
-              {/* Active Attachment Pill */}
+              {/* Active Attachment / Voice Clip Pill */}
               {attachment && (
                 <div className="mt-2 flex items-center justify-between rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-3 py-2 text-xs text-[#142139]">
-                  <span className="truncate font-mono-tech text-[11px] font-bold">
-                    {attachment.mimeType.split('/')[1]?.toUpperCase()} · {attachment.name} (
-                    {attachment.sizeKb} KB)
+                  <span className="inline-flex min-w-0 items-center gap-1.5 truncate font-mono-tech text-[11px] font-bold">
+                    {attachment.isAudio && <Volume2 className="h-3.5 w-3.5 shrink-0" />}
+                    <span className="truncate">
+                      {attachment.isAudio
+                        ? `VOICE NOTE · ${
+                            attachment.durationSec ? `${formatDuration(attachment.durationSec)} · ` : ''
+                          }${attachment.sizeKb} KB`
+                        : `${attachment.mimeType.split('/')[1]?.toUpperCase()} · ${attachment.name} (${
+                            attachment.sizeKb
+                          } KB)`}
+                    </span>
                   </span>
                   <button
                     type="button"
                     onClick={handleClearAttachment}
-                    className="ml-2 inline-flex items-center gap-1 font-mono-tech text-[10px] font-bold text-[#E91C25] hover:underline"
+                    className="ml-2 inline-flex shrink-0 items-center gap-1 font-mono-tech text-[10px] font-bold text-[#E91C25] hover:underline"
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                     REMOVE
@@ -1078,20 +1584,141 @@ export default function Workspace({
 
           {/* RIGHT PANE: STRUCTURED REVIEW (7 cols) */}
           <div className="brutal-border brutal-shadow flex min-w-0 flex-col rounded-[4px] bg-[#FFFFFF] p-4 sm:p-6 lg:col-span-7">
-            {/* Dynamic Top NO-GUESS GUARANTEE Pill + Scan Timestamp */}
+            {/* Dynamic Top NO-GUESS GUARANTEE Pill + Version Badge + Scan Timestamp */}
             <div className="flex flex-wrap items-center justify-between gap-3 border-b-[1.5px] border-[#142139] pb-4">
-              <span
-                className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] ${
-                  downgradedCount > 0 ? 'bg-[#F0A0B0]' : 'bg-[#D4E96F]'
-                }`}
-              >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                {guaranteeBadgeText}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] ${
+                    downgradedCount > 0 ? 'bg-[#F0A0B0]' : 'bg-[#D4E96F]'
+                  }`}
+                >
+                  <ShieldCheck className="h-3.5 w-3.5" />
+                  {guaranteeBadgeText}
+                </span>
+
+                <span className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-2.5 py-1 font-mono-tech text-[11px] font-bold text-[#D4E96F]">
+                  BRIEF v{briefVersion}
+                </span>
+              </div>
+
               <span className="font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139]/75">
                 {lastScannedNote}
               </span>
             </div>
+
+            {/* Living Brief — Client Reply Reconciliation Card */}
+            <div className="mt-4 rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3]">
+              <button
+                type="button"
+                onClick={() => setIsReconcileOpen((prev) => !prev)}
+                className="flex w-full items-center justify-between gap-2 px-4 py-2.5 text-left"
+              >
+                <span className="inline-flex items-center gap-2 font-mono-tech text-xs font-bold tracking-[0.06em] text-[#142139]">
+                  <GitCompare className="h-4 w-4 text-[#E91C25]" />
+                  <span>RECONCILE CLIENT REPLY (LIVING BRIEF)</span>
+                </span>
+                <span className="inline-flex items-center gap-1 font-mono-tech text-[10px] font-bold text-[#E91C25]">
+                  <span>{isReconcileOpen ? 'HIDE' : 'PASTE REPLY'}</span>
+                  {isReconcileOpen ? (
+                    <ChevronUp className="h-4 w-4" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" />
+                  )}
+                </span>
+              </button>
+
+              <AnimatePresence initial={false}>
+                {isReconcileOpen && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    transition={{ duration: 0.18 }}
+                    className="overflow-hidden border-t-[1.5px] border-[#142139] bg-[#FFFFFF] p-4"
+                  >
+                    <p className="text-xs text-[#142139]/80">
+                      Paste your client&apos;s answers to the clarification questions. Verified
+                      answers automatically promote &ldquo;To be confirmed&rdquo; fields to
+                      Confirmed with verbatim quotes.
+                    </p>
+                    <textarea
+                      rows={3}
+                      value={clientReplyText}
+                      onChange={(e) => setClientReplyText(e.target.value)}
+                      placeholder="Paste the client's email or chat reply to your questions..."
+                      className="mt-2.5 w-full resize-y rounded-[2px] border-[1.5px] border-[#142139] bg-[#F1EDE3] p-3 text-xs leading-relaxed text-[#142139] placeholder:text-[#142139]/45 focus:bg-[#FFFFFF] focus:outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleReconcileReply}
+                      disabled={isReconciling || !clientReplyText.trim()}
+                      className="brutal-btn mt-3 flex w-full items-center justify-center gap-2 bg-[#E91C25] px-4 py-2.5 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#FFFFFF] disabled:cursor-not-allowed disabled:opacity-55"
+                    >
+                      {isReconciling ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <span>RECONCILING REPLY · VERIFYING QUOTES...</span>
+                        </>
+                      ) : (
+                        <span>UPDATE BRIEF &amp; COMPUTE DIFF →</span>
+                      )}
+                    </button>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
+            {/* Highlighted WHAT CHANGED (v1 -> v2) Diff Banner */}
+            {diffResult && (
+              <div
+                role="status"
+                className="mt-4 rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F]/40 p-4"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b-[1.5px] border-[#142139] pb-2">
+                  <span className="inline-flex items-center gap-2 font-mono-tech text-xs font-bold tracking-[0.06em] text-[#142139]">
+                    <GitCompare className="h-4 w-4 text-[#E91C25]" />
+                    WHAT CHANGED (v{diffResult.prevVersion} → v{diffResult.nextVersion})
+                  </span>
+                  <span className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#D4E96F] px-2 py-0.5 font-mono-tech text-[10px] font-bold text-[#142139]">
+                    {diffResult.changeLog.length} UPDATE
+                    {diffResult.changeLog.length === 1 ? '' : 'S'}
+                  </span>
+                </div>
+
+                {diffResult.changeLog.length === 0 ? (
+                  <p className="mt-2.5 text-xs text-[#142139]/85">
+                    No requirements cleared the verbatim quote gate for promotion—open items remain
+                    marked &ldquo;To be confirmed&rdquo;.
+                  </p>
+                ) : (
+                  <ul className="mt-3 space-y-2">
+                    {diffResult.changeLog.map((change, idx) => (
+                      <li
+                        key={idx}
+                        className="rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] p-2.5 text-xs text-[#142139]"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-semibold text-[#142139]">
+                            {change.fieldOrRequirement}
+                          </span>
+                          <span className="rounded-[2px] border border-[#142139] bg-[#D4E96F] px-2 py-0.5 font-mono-tech text-[10px] font-bold text-[#142139]">
+                            {change.oldStatus} → {change.newStatus}
+                          </span>
+                        </div>
+                        {change.newValue && (
+                          <p className="mt-1 text-[#142139]/85">{change.newValue}</p>
+                        )}
+                        {change.verifiedQuote && (
+                          <p className="mt-1 font-mono-tech text-[10px] normal-case text-[#142139]/75">
+                            Quote: &ldquo;{change.verifiedQuote}&rdquo;
+                          </p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
 
             {/* Source Truncation Notice (when canonicalSourceText exceeded 40,000 chars) */}
             {sourceTruncated && (

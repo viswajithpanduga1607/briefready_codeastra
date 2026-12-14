@@ -4,23 +4,35 @@ import { GoogleGenAI } from '@google/genai';
  * BriefReady Serverless Pipeline — /api/analyze (Pure ES Module)
  * Team FTS.19 (CodeAstra India 2026)
  *
- * Pipeline Stages:
- *   0. Request & attachment validation (<= 3.0 MB decoded, PNG/JPG/WEBP/PDF)
- *   1. Stage 1 — Unified multimodal text extraction via @google/genai inlineData
- *      for both PDFs and images (pure in-memory, zero disk I/O)
- *   2. Stage 2 — Structured JSON extraction via gemini-4-hydrogen ->
- *      gemini-3.8-flash -> gemini-3.5-flash-lite cascade
- *   3. Stage 3 — Deterministic non-AI "No-Guess Guarantee" quote audit
+ * Supports two modes in a single Vercel serverless function:
+ *   1. Standard Audit (`mode !== "reconcile"`):
+ *      - Stage 0: Validate text + optional attachment (<= 3.0 MB: PNG/JPG/WEBP/PDF/Audio)
+ *      - Stage 1: Multimodal extraction/transcription via @google/genai inlineData
+ *      - Stage 2: Structured JSON extraction via gemini-4-hydrogen -> gemini-3.8-flash -> gemini-3.5-flash-lite
+ *      - Stage 3: Deterministic non-AI "No-Guess Guarantee" quote audit
+ *   2. Living Brief Reconciliation (`mode === "reconcile"`):
+ *      - Merges originalSourceText + clientReplyText against previousAnalysis
+ *      - Promotes resolved Unclear/Missing items to Confirmed with verbatim quotes
+ *      - Runs deterministic quote verification and computes a v1 -> v2 changeLog diff
  */
 
 const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024; // 3.0 MB strict decoded binary cap
 const MAX_CANONICAL_SOURCE_CHARS = 40000; // ~10,000 token cap to protect TPM & 30s timeout
+
+const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/webm',
+  'audio/mp4',
+  'audio/mpeg',
+  'audio/wav',
+  'audio/ogg',
+]);
 
 const ALLOWED_MIME_TYPES = new Set([
   'image/png',
   'image/jpeg',
   'image/webp',
   'application/pdf',
+  ...ALLOWED_AUDIO_MIME_TYPES,
 ]);
 
 const EXTRACTION_OCR_MODELS = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
@@ -31,8 +43,8 @@ const ANALYSIS_MODEL_CASCADE = [
 ];
 
 /**
- * Locked system instruction governing BriefReady's Stage 2 structured extraction.
- * Exported for transparency, testing, and deterministic audit verification.
+ * Locked system instruction governing BriefReady's Stage 2 structured extraction,
+ * including multilingual / regional-language quote preservation.
  */
 export const BRIEFREADY_SYSTEM_INSTRUCTION = `
 You are BriefReady's Requirements & Scope Auditor. Your sole job is to analyze a raw client project request (and any extracted text from a reference attachment) and convert it into a strictly grounded, zero-assumption project brief.
@@ -48,6 +60,7 @@ NON-NEGOTIABLE RULES:
 5. VAGUE-TERM & OPEN-DECISION FLAGGING: Flag subjective words (e.g., "modern", "simple", "clean", "fast", "quickly", "ASAP", "user-friendly") with their exact quote and why they create scope risk, plus list unsettled decisions.
 6. CONFIRMED-ONLY BRIEF & CHECKLIST: Build "briefDraft" and "checklist" using ONLY items verified as "Confirmed". Every unclear or missing field MUST read strictly "To be confirmed".
 7. PRIORITISED CLIENT QUESTIONS: Generate a short, prioritised list of plain-text questions ("HIGH" then "MEDIUM") to copy and send to the client to resolve every Unclear and Missing item.
+8. MULTILINGUAL & REGIONAL-LANGUAGE RULE: If the source text or voice transcript contains Indian regional languages or mixed scripts (e.g., Hinglish, Hindi, Telugu, Tamil, Kannada), write all analysis fields ("title", "rationale", "whyVague", "decision", "briefDraft", "checklist" tasks, and "clientQuestions") in clear English, while keeping "exactQuote" and "sourceQuote" as the EXACT original-script / verbatim substring from the source text so deterministic quote verification succeeds without translation mismatch.
 `;
 
 /**
@@ -173,9 +186,6 @@ const ANALYSIS_RESPONSE_SCHEMA = {
   },
 };
 
-/**
- * Creates a structured Error carrying HTTP status and diagnostic code.
- */
 function createHttpError(statusCode, code, message) {
   const err = new Error(message);
   err.statusCode = statusCode;
@@ -184,7 +194,18 @@ function createHttpError(statusCode, code, message) {
 }
 
 /**
+ * Strips codec parameters (e.g. "audio/webm;codecs=opus" -> "audio/webm") and validates MIME type.
+ */
+function normalizeMimeType(rawMime) {
+  return String(rawMime || '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase();
+}
+
+/**
  * Strips optional Data URI prefix and decodes a base64 attachment strictly in memory.
+ * Accepts PNG, JPG, WEBP, PDF, and audio (WEBM, MP4, MPEG, WAV, OGG) up to 3.0 MB.
  */
 function decodeAndValidateAttachment(attachment) {
   if (!attachment || typeof attachment !== 'object') {
@@ -196,12 +217,13 @@ function decodeAndValidateAttachment(attachment) {
   }
 
   const { name, mimeType, base64Data } = attachment;
+  const cleanMime = normalizeMimeType(mimeType);
 
-  if (!mimeType || !ALLOWED_MIME_TYPES.has(mimeType)) {
+  if (!cleanMime || !ALLOWED_MIME_TYPES.has(cleanMime)) {
     throw createHttpError(
       400,
       'UNSUPPORTED_MIME_TYPE',
-      `Unsupported attachment MIME type "${mimeType || 'unknown'}". Allowed: PNG, JPG/JPEG, WEBP, PDF.`
+      `Unsupported attachment MIME type "${mimeType || 'unknown'}". Allowed: PNG, JPG/JPEG, WEBP, PDF, or Audio (WEBM, MP4, MPEG, WAV, OGG).`
     );
   }
 
@@ -213,7 +235,6 @@ function decodeAndValidateAttachment(attachment) {
     );
   }
 
-  // Strip optional data URL prefix (e.g., "data:application/pdf;base64,")
   const rawBase64 = base64Data.replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
 
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(rawBase64)) {
@@ -244,15 +265,11 @@ function decodeAndValidateAttachment(attachment) {
 
   return {
     name: typeof name === 'string' && name.trim() ? name.trim() : 'attachment',
-    mimeType,
+    mimeType: cleanMime,
     rawBase64,
   };
 }
 
-/**
- * Resolves available API keys without ever logging or returning secret key material.
- * Order: x-gemini-api-key header -> process.env.GEMINI_API_KEY -> process.env.GEMINI_API_KEY_BACKUP.
- */
 function resolveApiKeyCandidates(req) {
   const headerRaw = req.headers?.['x-gemini-api-key'];
   const userKey = Array.isArray(headerRaw) ? headerRaw[0]?.trim() : headerRaw?.trim();
@@ -283,9 +300,6 @@ function resolveApiKeyCandidates(req) {
   };
 }
 
-/**
- * Maps upstream @google/genai errors to truthful HTTP statuses while preserving real messages.
- */
 function classifyGeminiError(err) {
   const rawStatus = Number(err?.status || err?.statusCode || err?.code);
   const message = String(err?.message || 'Unexpected upstream Gemini error.');
@@ -342,10 +356,6 @@ function classifyGeminiError(err) {
   };
 }
 
-/**
- * Determines whether an error warrants retrying with a fallback model or backup key.
- * Invalid user keys fail fast; model-not-found, quota, or server errors cascade forward.
- */
 function isRetryableError(classified, keySource) {
   if (classified.code === 'GEMINI_INVALID_API_KEY') {
     return keySource === 'shared';
@@ -353,10 +363,6 @@ function isRetryableError(classified, keySource) {
   return true;
 }
 
-/**
- * Executes a Gemini task across the configured model cascade and key candidates,
- * surfacing the true underlying error if all attempts fail.
- */
 async function executeWithFailover({ keys, keySource, models, runAttempt }) {
   let lastError = null;
 
@@ -385,14 +391,20 @@ async function executeWithFailover({ keys, keySource, models, runAttempt }) {
 }
 
 /**
- * Stage 1 — Unified Multimodal Extraction via @google/genai inlineData.
- * Extracts all visible text verbatim from PDFs and images (PNG/JPG/WEBP) purely in memory.
+ * Stage 1 — Unified Multimodal Extraction & Voice Transcription via @google/genai inlineData.
+ * Extracts text verbatim from PDFs, images, and audio recordings (preserving regional scripts).
  */
 async function extractAttachmentTextWithGemini({ rawBase64, mimeType, keys, keySource }) {
-  const promptText =
-    mimeType === 'application/pdf'
-      ? 'Extract ALL visible text from this PDF document verbatim, preserving wording, headings, bullet points, numbers, and dates. Output only the extracted plain text with no commentary.'
-      : 'Extract ALL visible text from this image verbatim, preserving wording, numbers, dates, and list items. Output only the extracted plain text with no commentary.';
+  let promptText =
+    'Extract ALL visible text from this image verbatim, preserving wording, numbers, dates, and list items. Output only the extracted plain text with no commentary.';
+
+  if (mimeType === 'application/pdf') {
+    promptText =
+      'Extract ALL visible text from this PDF document verbatim, preserving wording, headings, bullet points, numbers, and dates. Output only the extracted plain text with no commentary.';
+  } else if (ALLOWED_AUDIO_MIME_TYPES.has(mimeType)) {
+    promptText =
+      'Transcribe ALL spoken words in this audio recording verbatim in the original spoken language and script (e.g., English, Hindi, Hinglish, Telugu, Tamil, Kannada). Preserve all numbers, dates, and specific feature names exactly as spoken. Output only the verbatim transcript with no commentary.';
+  }
 
   return executeWithFailover({
     keys,
@@ -425,10 +437,6 @@ async function extractAttachmentTextWithGemini({ rawBase64, mimeType, keys, keyS
   });
 }
 
-/**
- * Normalizes smart quotes, typographic dashes, and whitespace so deterministic
- * substring matching stays resilient to formatting differences.
- */
 function normalizeForQuoteMatch(text) {
   if (typeof text !== 'string') return '';
   return text
@@ -461,8 +469,6 @@ function quoteExistsInSource(quote, normalizedSource, normalizedSourceLower) {
 /**
  * Stage 3 — Deterministic "No-Guess Guarantee" Audit (Non-AI Code).
  * Verifies every exactQuote on Confirmed/Unclear items against canonicalSourceText.
- * Any Confirmed item lacking a verified verbatim quote is automatically downgraded to
- * "Unclear" (autoDowngraded: true), and unverified brief/checklist entries become "To be confirmed".
  */
 export function verifyQuotesAgainstSource(analysis, canonicalSourceText) {
   const normalizedSource = normalizeForQuoteMatch(canonicalSourceText);
@@ -504,8 +510,6 @@ export function verifyQuotesAgainstSource(analysis, canonicalSourceText) {
     return item;
   });
 
-  // Verify checklist items; any Confirmed checklist item without a verified sourceQuote
-  // is downgraded strictly to "To be confirmed".
   const rawChecklist = Array.isArray(analysis?.checklist) ? analysis.checklist : [];
   const auditedChecklist = rawChecklist.map((chk) => {
     const entry = { ...chk };
@@ -523,8 +527,6 @@ export function verifyQuotesAgainstSource(analysis, canonicalSourceText) {
     return entry;
   });
 
-  // Enforce "To be confirmed" on briefDraft fields if no verified Confirmed requirements exist
-  // for that category after deterministic auditing.
   const hasVerifiedCategory = (category) =>
     auditedRequirements.some(
       (r) => r.category === category && r.status === 'Confirmed' && r.quoteVerified
@@ -578,6 +580,97 @@ export function verifyQuotesAgainstSource(analysis, canonicalSourceText) {
 }
 
 /**
+ * Deterministic Living Brief Diff Calculator (`v1 -> v2`).
+ * Compares previousAnalysis against newly auditedAnalysis to record every promoted
+ * requirement and resolved "To be confirmed" field.
+ */
+export function computeBriefChangeLog(previousAnalysis, updatedAnalysis) {
+  const changeLog = [];
+  const prevReqs = Array.isArray(previousAnalysis?.requirements)
+    ? previousAnalysis.requirements
+    : [];
+  const nextReqs = Array.isArray(updatedAnalysis?.requirements) ? updatedAnalysis.requirements : [];
+
+  for (const nextReq of nextReqs) {
+    const match = prevReqs.find(
+      (p) =>
+        (p.id && nextReq.id && p.id === nextReq.id) ||
+        p.title?.trim().toLowerCase() === nextReq.title?.trim().toLowerCase()
+    );
+
+    if (!match && nextReq.status === 'Confirmed') {
+      changeLog.push({
+        fieldOrRequirement: nextReq.title,
+        oldStatus: 'Missing',
+        newStatus: nextReq.status,
+        newValue: nextReq.rationale,
+        verifiedQuote: nextReq.exactQuote || '',
+      });
+    } else if (match && match.status !== nextReq.status) {
+      changeLog.push({
+        fieldOrRequirement: nextReq.title,
+        oldStatus: match.status,
+        newStatus: nextReq.status,
+        newValue: nextReq.rationale,
+        verifiedQuote: nextReq.exactQuote || '',
+      });
+    }
+  }
+
+  // Track scalar briefDraft promotions ("To be confirmed" -> concrete confirmed text)
+  const prevBrief = previousAnalysis?.briefDraft || {};
+  const nextBrief = updatedAnalysis?.briefDraft || {};
+  const scalarFields = [
+    ['constraints', 'Brief Field: Constraints'],
+    ['timeline', 'Brief Field: Timeline'],
+    ['responsibilities', 'Brief Field: Responsibilities'],
+  ];
+
+  for (const [key, label] of scalarFields) {
+    const prevVal = String(prevBrief[key] || 'To be confirmed').trim();
+    const nextVal = String(nextBrief[key] || 'To be confirmed').trim();
+    if (
+      prevVal.toLowerCase().includes('to be confirmed') &&
+      !nextVal.toLowerCase().includes('to be confirmed')
+    ) {
+      changeLog.push({
+        fieldOrRequirement: label,
+        oldStatus: 'To be confirmed',
+        newStatus: 'Confirmed',
+        newValue: nextVal,
+        verifiedQuote:
+          nextReqs.find((r) => r.status === 'Confirmed' && r.exactQuote)?.exactQuote || '',
+      });
+    }
+  }
+
+  // Track checklist promotions ("To be confirmed" -> "Confirmed")
+  const prevChk = Array.isArray(previousAnalysis?.checklist) ? previousAnalysis.checklist : [];
+  const nextChk = Array.isArray(updatedAnalysis?.checklist) ? updatedAnalysis.checklist : [];
+  for (const item of nextChk) {
+    const match = prevChk.find(
+      (p) =>
+        (p.id && item.id && p.id === item.id) ||
+        p.task?.trim().toLowerCase() === item.task?.trim().toLowerCase()
+    );
+    if (
+      (!match || match.status === 'To be confirmed') &&
+      item.status === 'Confirmed'
+    ) {
+      changeLog.push({
+        fieldOrRequirement: `Checklist: ${item.task}`,
+        oldStatus: 'To be confirmed',
+        newStatus: 'Confirmed',
+        newValue: item.task,
+        verifiedQuote: item.sourceQuote || '',
+      });
+    }
+  }
+
+  return changeLog;
+}
+
+/**
  * Vercel Serverless Function Entrypoint: POST /api/analyze
  */
 export default async function handler(req, res) {
@@ -602,6 +695,120 @@ export default async function handler(req, res) {
       }
     }
 
+    const mode = typeof body?.mode === 'string' ? body.mode.trim().toLowerCase() : 'analyze';
+
+    currentStage = 'key_resolution';
+    const { keySource, keys } = resolveApiKeyCandidates(req);
+
+    // =========================================================================
+    // LIVING BRIEF RECONCILIATION MODE (`mode === "reconcile"`)
+    // =========================================================================
+    if (mode === 'reconcile') {
+      const previousAnalysis = body?.previousAnalysis;
+      const originalSourceText =
+        typeof body?.originalSourceText === 'string' ? body.originalSourceText.trim() : '';
+      const clientReplyText =
+        typeof body?.clientReplyText === 'string' ? body.clientReplyText.trim() : '';
+
+      if (!clientReplyText) {
+        throw createHttpError(
+          400,
+          'EMPTY_CLIENT_REPLY',
+          'Paste the client follow-up reply before reconciling the brief.'
+        );
+      }
+
+      if (!previousAnalysis || typeof previousAnalysis !== 'object') {
+        throw createHttpError(
+          400,
+          'MISSING_PREVIOUS_ANALYSIS',
+          'previousAnalysis is required for Living Brief reconciliation.'
+        );
+      }
+
+      let updatedCanonicalSource = [
+        originalSourceText,
+        `--- CLIENT FOLLOW-UP REPLY ---\n${clientReplyText}`,
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+
+      const sourceTruncated = updatedCanonicalSource.length > MAX_CANONICAL_SOURCE_CHARS;
+      if (sourceTruncated) {
+        updatedCanonicalSource = updatedCanonicalSource.slice(0, MAX_CANONICAL_SOURCE_CHARS);
+      }
+
+      currentStage = 'stage_2_reconcile_extraction';
+      const rawReconciled = await executeWithFailover({
+        keys,
+        keySource,
+        models: ANALYSIS_MODEL_CASCADE,
+        runAttempt: async (ai, model) => {
+          const response = await ai.models.generateContent({
+            model,
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: `Reconcile the previous brief audit with the new client follow-up reply.
+INSTRUCTIONS FOR RECONCILIATION:
+1. Review PREVIOUS_ANALYSIS alongside UPDATED_CANONICAL_SOURCE (which includes "--- CLIENT FOLLOW-UP REPLY ---").
+2. Promote any "Unclear" or "Missing" requirement that is now clearly answered in the client's reply to "Confirmed", using an EXACT verbatim substring from the client's reply (or original source) in "exactQuote".
+3. Preserve existing "Confirmed" requirements and their verified quotes. Keep unresolved items as "Unclear" or "Missing".
+4. Update "briefDraft" and "checklist" so resolved "To be confirmed" fields are replaced with the newly confirmed facts, while anything still unanswered stays strictly "To be confirmed".
+5. Remove resolved questions from "clientQuestions" and keep only questions for remaining Unclear/Missing items.
+
+PREVIOUS_ANALYSIS:
+${JSON.stringify(previousAnalysis)}
+
+UPDATED_CANONICAL_SOURCE:
+---
+${updatedCanonicalSource}
+---`,
+                  },
+                ],
+              },
+            ],
+            config: {
+              systemInstruction: BRIEFREADY_SYSTEM_INSTRUCTION,
+              temperature: 0.1,
+              maxOutputTokens: 8192,
+              responseMimeType: 'application/json',
+              responseSchema: ANALYSIS_RESPONSE_SCHEMA,
+            },
+          });
+
+          const jsonText = response?.text;
+          if (!jsonText) {
+            throw new Error('Gemini returned an empty reconciliation payload.');
+          }
+
+          return JSON.parse(jsonText);
+        },
+      });
+
+      currentStage = 'stage_3_reconcile_verification';
+      const { auditedAnalysis, verificationStats } = verifyQuotesAgainstSource(
+        rawReconciled,
+        updatedCanonicalSource
+      );
+
+      const changeLog = computeBriefChangeLog(previousAnalysis, auditedAnalysis);
+
+      return res.status(200).json({
+        analysis: auditedAnalysis,
+        verificationStats,
+        sourceTruncated,
+        changeLog,
+        updatedCanonicalSource,
+        keySource,
+      });
+    }
+
+    // =========================================================================
+    // STANDARD AUDIT MODE (`mode === "analyze"`)
+    // =========================================================================
     const requestText = typeof body?.requestText === 'string' ? body.requestText.trim() : '';
     const attachment = body?.attachment || null;
 
@@ -613,10 +820,6 @@ export default async function handler(req, res) {
       );
     }
 
-    currentStage = 'key_resolution';
-    const { keySource, keys } = resolveApiKeyCandidates(req);
-
-    // Stage 1: Validate attachment in memory and extract text via Gemini multimodal inlineData
     let extractedAttachmentText = '';
     if (attachment) {
       currentStage = 'attachment_validation';
@@ -646,13 +849,11 @@ export default async function handler(req, res) {
       );
     }
 
-    // Cap canonicalSourceText at 40,000 chars (~10k tokens) to protect TPM & 30s timeout
     const sourceTruncated = canonicalSourceText.length > MAX_CANONICAL_SOURCE_CHARS;
     if (sourceTruncated) {
       canonicalSourceText = canonicalSourceText.slice(0, MAX_CANONICAL_SOURCE_CHARS);
     }
 
-    // Stage 2: Strict structured extraction via model cascade
     currentStage = 'stage_2_structured_extraction';
     const rawAnalysis = await executeWithFailover({
       keys,
@@ -689,7 +890,6 @@ export default async function handler(req, res) {
       },
     });
 
-    // Stage 3: Deterministic non-AI quote verification & auto-downgrade
     currentStage = 'stage_3_quote_verification';
     const { auditedAnalysis, verificationStats } = verifyQuotesAgainstSource(
       rawAnalysis,
