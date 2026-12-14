@@ -12,7 +12,7 @@ const NAV_LINKS = [
  * Sticky editorial top navigation bar for the Homepage (`/`) with BriefReady brand wordmark,
  * landing section anchors, mobile drawer toggle, BYOK modal button, and OPEN WORKSPACE CTA.
  */
-export default function Navbar({ apiKey, onOpenApiKeyModal, onOpenWorkspace }) {
+export default function Navbar({ apiKey, onOpenApiKeyModal, onOpenWorkspace, onLogoClick }) {
   // Controls mobile dropdown navigation on small viewports
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -29,10 +29,11 @@ export default function Navbar({ apiKey, onOpenApiKeyModal, onOpenWorkspace }) {
   return (
     <header className="sticky top-0 z-50 border-b-[1.5px] border-[#142139] bg-[#F1EDE3]">
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-3 sm:px-6 lg:px-8">
-        {/* Left: BriefReady Signature Red wordmark + vertical divider + by FTS.19 tag */}
-        <a
-          href="#top"
-          className="flex min-w-0 items-center gap-2.5 focus:outline-none sm:gap-3"
+        {/* Left: Clickable BriefReady Signature Red wordmark + divider + by FTS.19 tag */}
+        <button
+          type="button"
+          onClick={onLogoClick}
+          className="flex min-w-0 cursor-pointer items-center gap-2.5 text-left focus:outline-none sm:gap-3"
           aria-label="BriefReady Home"
         >
           <span
@@ -50,7 +51,7 @@ export default function Navbar({ apiKey, onOpenApiKeyModal, onOpenWorkspace }) {
               by FTS.19
             </span>
           </div>
-        </a>
+        </button>
 
         {/* Center/Right: Desktop monospace anchor links */}
         <nav className="hidden items-center gap-6 lg:flex" aria-label="Primary Navigation">

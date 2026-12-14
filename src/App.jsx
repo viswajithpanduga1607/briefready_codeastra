@@ -138,12 +138,13 @@ export default function App() {
   }, [session?.token]);
 
   /**
-   * Navigates between '/' and '/workspace' behind the 3-strip editorial curtain wipe.
+   * Navigates between '/' and '/workspace' behind the GPU-accelerated 0.42s 3-strip curtain wipe.
+   * Pass `{ force: true }` to replay the kinetic transition on account switches or logo clicks.
    */
   const navigateWithTransition = useCallback(
-    (targetRoute) => {
+    (targetRoute, { force = false } = {}) => {
       const normalized = normalizeRoute(targetRoute);
-      if (normalized === route) return;
+      if (normalized === route && !force) return;
 
       transitionTimersRef.current.forEach((t) => clearTimeout(t));
       transitionTimersRef.current = [];
@@ -152,15 +153,20 @@ export default function App() {
       setIsTransitioning(true);
 
       const swapTimer = setTimeout(() => {
-        window.history.pushState({}, '', normalized);
+        if (window.location.pathname !== normalized) {
+          window.history.pushState({}, '', normalized);
+        }
         setRoute(normalized);
         setIsHistoryOpen(false);
-        window.scrollTo({ top: 0, behavior: 'instant' });
-      }, 210);
+        window.scrollTo({
+          top: 0,
+          behavior: normalized === '/' ? 'smooth' : 'instant',
+        });
+      }, 190);
 
       const endTimer = setTimeout(() => {
         setIsTransitioning(false);
-      }, 520);
+      }, 490);
 
       transitionTimersRef.current.push(swapTimer, endTimer);
     },
@@ -210,7 +216,7 @@ export default function App() {
       // Ignore background history preload failure
     }
 
-    navigateWithTransition('/workspace');
+    navigateWithTransition('/workspace', { force: true });
   };
 
   /**
@@ -231,7 +237,7 @@ export default function App() {
     setLoadedBriefEntry(null);
     setWorkspaceLoadKey((k) => k + 1);
     setIsPortalOpen(false);
-    navigateWithTransition('/workspace');
+    navigateWithTransition('/workspace', { force: true });
   };
 
   /**
@@ -289,6 +295,7 @@ export default function App() {
               apiKey={apiKey}
               onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
               onOpenWorkspace={() => handleWorkspaceEntryRequest('signin')}
+              onLogoClick={() => navigateWithTransition('/', { force: true })}
             />
             <main>
               <Hero
@@ -318,7 +325,7 @@ export default function App() {
               onOpenApiKeyModal={() => setIsApiKeyModalOpen(true)}
               onOpenHistory={() => setIsHistoryOpen(true)}
               onSwitchAccount={() => setIsPortalOpen(true)}
-              onBackToHome={() => navigateWithTransition('/')}
+              onBackToHome={() => navigateWithTransition('/', { force: true })}
               onHistoryChanged={() => syncSavedBriefsCount()}
             />
           </motion.div>

@@ -1096,9 +1096,14 @@ export default function Workspace({
       {/* Dedicated Workspace Header Bar */}
       <header className="sticky top-0 z-50 border-b-[1.5px] border-[#142139] bg-[#F1EDE3]">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
-          {/* Left: Brand Mark + Back to Home */}
+          {/* Left: Clickable Brand Mark + Back to Home */}
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
-            <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onBackToHome}
+              className="flex cursor-pointer items-center gap-2 text-left focus:outline-none"
+              aria-label="Return to BriefReady Homepage"
+            >
               <span
                 className="text-lg font-extrabold tracking-tight text-[#E91C25] sm:text-xl"
                 style={{ fontFamily: "'Syne', sans-serif" }}
@@ -1112,7 +1117,7 @@ export default function Workspace({
               >
                 By FTS.19
               </span>
-            </div>
+            </button>
 
             <button
               type="button"
