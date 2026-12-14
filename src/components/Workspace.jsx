@@ -612,8 +612,11 @@ export default function Workspace({
                 BriefReady
               </span>
               <span className="hidden h-6 w-[1.5px] bg-[#142139] sm:block" aria-hidden="true" />
-              <span className="hidden font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139] sm:inline">
-                WE CODE CODERS · FTS.19
+              <span
+                className="hidden text-xs font-bold tracking-[0.04em] text-[#142139] sm:inline"
+                style={{ fontFamily: "'JetBrains Mono', monospace" }}
+              >
+                By FTS.19
               </span>
             </div>
 
