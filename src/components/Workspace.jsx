@@ -2,6 +2,8 @@ import { useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   AlertTriangle,
+  ArrowLeft,
+  BookmarkPlus,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -10,15 +12,18 @@ import {
   Download,
   FileUp,
   HelpCircle,
+  History,
   KeyRound,
   Loader2,
   Lock,
+  LogOut,
   Plus,
   Quote,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Trash2,
+  UserCheck,
 } from 'lucide-react';
 import {
   SAMPLE_API_RESPONSE,
@@ -106,46 +111,66 @@ function hydrateChecklist(items = []) {
 }
 
 /**
- * Interactive Split-Screen Review Workspace ([ 01 ] // LIVE WORKSPACE).
- * Left pane (5 cols): raw client source input + FileReader base64 attachment dropzone.
- * Right pane (7 cols): live /api/analyze Requirement Audit, inline Editable Brief & Checklist,
- * zero-token .DOCX/.PDF/.MD exports, and plain-text Client Questions.
+ * Dedicated `/workspace` BriefReady Workbench view.
+ * Includes the Workspace Header Bar (Back to Home, Session Badge, Saved Briefs drawer,
+ * API Key, Switch Account/Logout), Guest Mode Caution Banner, and 2-column split bench.
  */
-export default function Workspace({ apiKey, onOpenApiKeyModal }) {
-  // Source input state pre-populated with the realistic organic coffee brand sample
-  const [requestText, setRequestText] = useState(SAMPLE_REQUEST_TEXT);
+export default function Workspace({
+  apiKey,
+  session,
+  savedBriefsCount = 0,
+  initialBriefEntry = null,
+  onOpenApiKeyModal,
+  onOpenHistory,
+  onSwitchAccount,
+  onBackToHome,
+  onSaveBriefSnapshot,
+}) {
+  const initialResponse = initialBriefEntry?.responsePayload || SAMPLE_API_RESPONSE;
+
+  // Source input state pre-populated from loaded history entry or realistic coffee sample
+  const [requestText, setRequestText] = useState(
+    initialBriefEntry?.requestText ?? SAMPLE_REQUEST_TEXT
+  );
 
   // In-memory attachment state (1 file max, <= 3.0 MB, encoded via FileReader)
   const [attachment, setAttachment] = useState(null);
-  const [extractedText, setExtractedText] = useState(SAMPLE_EXTRACTED_ATTACHMENT_TEXT);
+  const [extractedText, setExtractedText] = useState(
+    initialResponse.extractedAttachmentText || SAMPLE_EXTRACTED_ATTACHMENT_TEXT
+  );
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
 
-  // Live serverless analysis state pre-populated with realistic sample data
-  const [auditResult, setAuditResult] = useState(() => structuredClone(SAMPLE_API_RESPONSE.analysis));
-  const [verificationStats, setVerificationStats] = useState(
-    () => structuredClone(SAMPLE_API_RESPONSE.verificationStats)
+  // Live serverless analysis state pre-populated with realistic sample or loaded history data
+  const [auditResult, setAuditResult] = useState(() => structuredClone(initialResponse.analysis));
+  const [verificationStats, setVerificationStats] = useState(() =>
+    structuredClone(initialResponse.verificationStats)
   );
-  const [sourceTruncated, setSourceTruncated] = useState(false);
+  const [sourceTruncated, setSourceTruncated] = useState(Boolean(initialResponse.sourceTruncated));
   const [activeTab, setActiveTab] = useState('audit');
   const [statusFilter, setStatusFilter] = useState('All');
 
-  // Inline-editable briefDraft & checklist state synchronized after every scan
-  const [briefDraft, setBriefDraft] = useState(
-    () => structuredClone(SAMPLE_API_RESPONSE.analysis.briefDraft)
+  // Inline-editable briefDraft & checklist state synchronized after every scan or history load
+  const [briefDraft, setBriefDraft] = useState(() =>
+    structuredClone(initialResponse.analysis.briefDraft)
   );
   const [checklist, setChecklist] = useState(() =>
-    hydrateChecklist(SAMPLE_API_RESPONSE.analysis.checklist)
+    hydrateChecklist(initialResponse.analysis.checklist)
   );
   const [newChecklistTask, setNewChecklistTask] = useState('');
 
-  // Loading, error banner, and copy/export toast feedback states
+  // Loading, error banner, and copy/export/save toast feedback states
   const [isScanning, setIsScanning] = useState(false);
   const [apiError, setApiError] = useState(null);
   const [copiedBrief, setCopiedBrief] = useState(false);
   const [copiedQuestions, setCopiedQuestions] = useState(false);
+  const [savedSnapshotFeedback, setSavedSnapshotFeedback] = useState(false);
   const [isExportingDocx, setIsExportingDocx] = useState(false);
-  const [lastScannedNote, setLastScannedNote] = useState('PRE-LOADED SAMPLE VERIFIED');
+  const [lastScannedNote, setLastScannedNote] = useState(
+    initialBriefEntry
+      ? `LOADED ${initialBriefEntry.version.toUpperCase()} · ${initialBriefEntry.updatedAt}`
+      : 'PRE-LOADED SAMPLE VERIFIED'
+  );
 
   const fileInputRef = useRef(null);
 
@@ -319,6 +344,14 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
       const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
       const keyTag = data.keySource === 'user' ? 'BYOK' : 'DEMO KEY';
       setLastScannedNote(`LIVE SCAN (${keyTag}) · ${timeStr}`);
+
+      if (session?.mode !== 'guest' && onSaveBriefSnapshot) {
+        onSaveBriefSnapshot({
+          title: data.analysis.briefDraft?.projectTitle || 'Untitled Brief',
+          requestText: requestText.trim(),
+          responsePayload: data,
+        });
+      }
     } catch (err) {
       setApiError({
         message:
@@ -527,50 +560,200 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
       : `NO-GUESS GUARANTEE: 100% QUOTES VERIFIED${quoteRatioSuffix}`;
 
   const hasPersonalKey = Boolean(apiKey && apiKey.trim());
+  const isGuest = !session || session.mode === 'guest';
+
+  const sessionBadgeLabel =
+    session?.mode === 'tester'
+      ? 'TESTER: BriefReady Demo'
+      : session?.mode === 'user'
+        ? `USER: @${session.username}`
+        : 'GUEST MODE — UNSAVED';
+
+  const sessionBadgeBg =
+    session?.mode === 'tester'
+      ? 'bg-[#D4E96F] text-[#142139]'
+      : session?.mode === 'user'
+        ? 'bg-[#FFFFFF] text-[#142139]'
+        : 'bg-[#F0A0B0] text-[#142139]';
+
+  const handleSaveCurrentSnapshot = () => {
+    if (isGuest || !onSaveBriefSnapshot) return;
+    onSaveBriefSnapshot({
+      title: briefDraft.projectTitle || 'Untitled Brief',
+      requestText: requestText.trim(),
+      responsePayload: {
+        extractedAttachmentText: extractedText,
+        keySource: hasPersonalKey ? 'user' : 'shared',
+        sourceTruncated,
+        verificationStats,
+        analysis: {
+          ...auditResult,
+          briefDraft,
+          checklist,
+        },
+      },
+    });
+    setSavedSnapshotFeedback(true);
+    setTimeout(() => setSavedSnapshotFeedback(false), 1800);
+  };
 
   return (
-    <section
-      id="workspace"
-      className="scroll-mt-16 overflow-x-clip border-b-[1.5px] border-[#142139] bg-[#F1EDE3] py-14 sm:py-20"
-    >
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        {/* Section Heading & Dynamic BYOK Status Strip */}
-        <div className="mb-8 flex flex-col justify-between gap-4 border-b-[1.5px] border-[#142139] pb-6 md:flex-row md:items-end">
-          <div>
-            <span className="font-mono-tech text-xs font-bold tracking-[0.12em] text-[#E91C25]">
-              [ 01 ] // LIVE WORKSPACE
-            </span>
-            <h2 className="font-syne mt-2 text-3xl tracking-tight text-[#142139] sm:text-4xl">
-              CLIENT REQUEST VERIFICATION BENCH
-            </h2>
-          </div>
+    <div className="min-h-screen bg-[#F1EDE3]">
+      {/* Dedicated Workspace Header Bar */}
+      <header className="sticky top-0 z-50 border-b-[1.5px] border-[#142139] bg-[#F1EDE3]">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+          {/* Left: Brand Mark + Back to Home */}
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">
+            <div className="flex items-center gap-2">
+              <span
+                className="text-lg font-extrabold tracking-tight text-[#E91C25] sm:text-xl"
+                style={{ fontFamily: "'Syne', sans-serif" }}
+              >
+                BriefReady
+              </span>
+              <span className="hidden h-6 w-[1.5px] bg-[#142139] sm:block" aria-hidden="true" />
+              <span className="hidden font-mono-tech text-[10px] font-bold tracking-[0.06em] text-[#142139] sm:inline">
+                WE CODE CODERS · FTS.19
+              </span>
+            </div>
 
-          {/* Interactive Top Status Strip */}
-          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              onClick={onOpenApiKeyModal}
-              className={`inline-flex max-w-full items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 text-left font-mono-tech text-[10px] font-bold tracking-[0.04em] text-[#142139] transition-colors sm:text-[11px] sm:tracking-[0.06em] ${
-                hasPersonalKey
-                  ? 'bg-[#D4E96F] hover:bg-[#FFFFFF]'
-                  : 'bg-[#F0A0B0] hover:bg-[#D4E96F]'
-              }`}
-              title="Click to configure your in-memory Gemini API key"
+              onClick={onBackToHome}
+              className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#FFFFFF] px-2.5 py-1.5 font-mono-tech text-[11px] font-bold text-[#142139] transition-colors hover:bg-[#D4E96F]"
             >
-              <KeyRound className="h-3.5 w-3.5 shrink-0" />
-              <span className="break-words">
-                {hasPersonalKey
-                  ? 'USING PERSONAL GEMINI KEY (ACTIVE)'
-                  : 'USING SHARED DEMO KEY (MAY RATE-LIMIT)'}
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>BACK TO HOME</span>
+            </button>
+          </div>
+
+          {/* Center: Active Session Badge */}
+          <div className="order-3 flex w-full justify-start lg:order-2 lg:w-auto lg:justify-center">
+            <span
+              className={`inline-flex items-center gap-2 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] ${sessionBadgeBg}`}
+            >
+              <UserCheck className="h-3.5 w-3.5 shrink-0" />
+              <span>{sessionBadgeLabel}</span>
+            </span>
+          </div>
+
+          {/* Right: Saved Briefs Drawer + API Key + Switch Account / Logout */}
+          <div className="order-2 flex flex-wrap items-center gap-2 lg:order-3">
+            <button
+              type="button"
+              onClick={onOpenHistory}
+              className="brutal-btn inline-flex items-center gap-1.5 bg-[#FFFFFF] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] hover:bg-[#D4E96F]"
+            >
+              <History className="h-3.5 w-3.5 text-[#E91C25]" />
+              <span>SAVED BRIEFS</span>
+              <span className="rounded-[2px] border border-[#142139] bg-[#142139] px-1.5 py-0.2 text-[10px] text-[#D4E96F]">
+                {isGuest ? '0' : savedBriefsCount}
               </span>
             </button>
 
-            <span className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#F1EDE3]">
-              <Lock className="h-3.5 w-3.5 text-[#D4E96F]" />
-              ZERO DATA STORED
-            </span>
+            <button
+              type="button"
+              onClick={onOpenApiKeyModal}
+              className={`brutal-btn inline-flex items-center gap-1.5 px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] ${
+                hasPersonalKey ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF] hover:bg-[#D4E96F]'
+              }`}
+            >
+              <KeyRound className="h-3.5 w-3.5 text-[#E91C25]" />
+              <span>{hasPersonalKey ? 'KEY ACTIVE' : 'API KEY'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onSwitchAccount}
+              className="brutal-btn inline-flex items-center gap-1.5 bg-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#F1EDE3] hover:bg-[#E91C25]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">SWITCH ACCOUNT / LOGOUT</span>
+              <span className="sm:hidden">ACCOUNT</span>
+            </button>
           </div>
         </div>
+      </header>
+
+      <section
+        id="workspace"
+        className="scroll-mt-16 overflow-x-clip bg-[#F1EDE3] py-8 sm:py-12"
+      >
+        <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+          {/* Guest Session Caution Banner */}
+          {isGuest && (
+            <div
+              role="status"
+              className="brutal-border brutal-shadow mb-6 flex flex-col justify-between gap-3 rounded-[4px] bg-[#F0A0B0] p-4 text-[#142139] sm:flex-row sm:items-center"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#E91C25]" />
+                <p className="text-xs font-medium leading-relaxed sm:text-sm">
+                  <strong>GUEST SESSION CAUTION:</strong> Your briefs are NOT saved to history and
+                  will reset on refresh. Switch to the Demo Tester account or Sign In to save &amp;
+                  version your briefs.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onSwitchAccount}
+                className="brutal-btn shrink-0 bg-[#FFFFFF] px-3.5 py-2 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] hover:bg-[#D4E96F]"
+              >
+                SWITCH TO TESTER / SIGN IN
+              </button>
+            </div>
+          )}
+
+          {/* Section Heading & Dynamic BYOK Status Strip */}
+          <div className="mb-8 flex flex-col justify-between gap-4 border-b-[1.5px] border-[#142139] pb-6 md:flex-row md:items-end">
+            <div>
+              <span className="font-mono-tech text-xs font-bold tracking-[0.12em] text-[#E91C25]">
+                [ WORKSPACE ] // VERIFICATION BENCH
+              </span>
+              <h1 className="font-syne mt-2 text-2xl tracking-tight text-[#142139] sm:text-4xl">
+                CLIENT REQUEST VERIFICATION BENCH
+              </h1>
+            </div>
+
+            {/* Interactive Top Status Strip */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {!isGuest && (
+                <button
+                  type="button"
+                  onClick={handleSaveCurrentSnapshot}
+                  className={`inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] transition-colors ${
+                    savedSnapshotFeedback ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF] hover:bg-[#D4E96F]'
+                  }`}
+                >
+                  <BookmarkPlus className="h-3.5 w-3.5 text-[#E91C25]" />
+                  <span>{savedSnapshotFeedback ? 'SAVED TO HISTORY!' : 'SAVE SNAPSHOT'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={onOpenApiKeyModal}
+                className={`inline-flex max-w-full items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] px-3 py-1.5 text-left font-mono-tech text-[10px] font-bold tracking-[0.04em] text-[#142139] transition-colors sm:text-[11px] sm:tracking-[0.06em] ${
+                  hasPersonalKey
+                    ? 'bg-[#D4E96F] hover:bg-[#FFFFFF]'
+                    : 'bg-[#F0A0B0] hover:bg-[#D4E96F]'
+                }`}
+                title="Click to configure your in-memory Gemini API key"
+              >
+                <KeyRound className="h-3.5 w-3.5 shrink-0" />
+                <span className="break-words">
+                  {hasPersonalKey
+                    ? 'USING PERSONAL GEMINI KEY (ACTIVE)'
+                    : 'USING SHARED DEMO KEY (MAY RATE-LIMIT)'}
+                </span>
+              </button>
+
+              <span className="inline-flex items-center gap-1.5 rounded-[2px] border-[1.5px] border-[#142139] bg-[#142139] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#F1EDE3]">
+                <Lock className="h-3.5 w-3.5 text-[#D4E96F]" />
+                ZERO DATA STORED
+              </span>
+            </div>
+          </div>
 
         {/* 2-Column Split Workbench: 5 cols left / 7 cols right */}
         <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
@@ -1348,7 +1531,8 @@ export default function Workspace({ apiKey, onOpenApiKeyModal }) {
             )}
           </div>
         </div>
-      </div>
-    </section>
+        </div>
+      </section>
+    </div>
   );
 }

@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { motion, useScroll, useTransform } from 'framer-motion';
-import { ArrowDown, FileText, ShieldAlert } from 'lucide-react';
+import { ArrowRight, ShieldAlert, UserCheck } from 'lucide-react';
 
 /**
  * Repeats ticker text so full-bleed angled ribbons stay filled edge-to-edge
@@ -22,9 +22,9 @@ function TickerTrack({ phrase }) {
 
 /**
  * Editorial Hero section featuring 3 full-bleed angled ticker ribbons driven by
- * Framer Motion scroll progress, mixed serif/Syne display typography, and primary CTAs.
+ * Framer Motion scroll progress, mixed serif/Syne display typography, and workspace portal CTAs.
  */
-export default function Hero({ onLoadSampleAndScroll }) {
+export default function Hero({ onEnterWorkspace, onDemoTesterAccess }) {
   // Ref attached to the hero container so scroll progress tracks only the hero band
   const heroRef = useRef(null);
 
@@ -38,13 +38,6 @@ export default function Hero({ onLoadSampleAndScroll }) {
   const navyRibbonX = useTransform(scrollYProgress, [0, 1], ['-4%', '-24%']);
   const pinkRibbonX = useTransform(scrollYProgress, [0, 1], ['-18%', '6%']);
   const limeRibbonX = useTransform(scrollYProgress, [0, 1], ['-2%', '-20%']);
-
-  const scrollToWorkspace = () => {
-    const el = document.getElementById('workspace');
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' });
-    }
-  };
 
   return (
     <section
@@ -119,24 +112,24 @@ export default function Hero({ onLoadSampleAndScroll }) {
             write a single line of code.
           </p>
 
-          {/* Primary & Secondary CTA Buttons */}
+          {/* Primary & Secondary CTA Buttons (open Access Portal or jump to /workspace) */}
           <div className="mt-8 flex flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-4">
             <button
               type="button"
-              onClick={scrollToWorkspace}
+              onClick={onEnterWorkspace}
               className="brutal-btn inline-flex w-full items-center justify-center gap-2.5 bg-[#E91C25] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#FFFFFF] sm:w-auto sm:text-sm"
             >
-              <span>START REVIEWING</span>
-              <ArrowDown className="h-4 w-4" />
+              <span>ENTER WORKSPACE</span>
+              <ArrowRight className="h-4 w-4" />
             </button>
 
             <button
               type="button"
-              onClick={onLoadSampleAndScroll}
-              className="brutal-btn inline-flex w-full items-center justify-center gap-2.5 bg-[#FFFFFF] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#142139] hover:bg-[#F0A0B0] sm:w-auto sm:text-sm"
+              onClick={onDemoTesterAccess}
+              className="brutal-btn inline-flex w-full items-center justify-center gap-2.5 bg-[#FFFFFF] px-6 py-3.5 font-mono-tech text-xs font-bold tracking-[0.1em] text-[#142139] hover:bg-[#D4E96F] sm:w-auto sm:text-sm"
             >
-              <FileText className="h-4 w-4" />
-              <span>LOAD VAGUE SAMPLE</span>
+              <UserCheck className="h-4 w-4 text-[#E91C25]" />
+              <span>DEMO TESTER ACCESS</span>
             </button>
           </div>
         </motion.div>

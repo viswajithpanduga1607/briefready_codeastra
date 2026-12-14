@@ -1,25 +1,29 @@
 import { useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { KeyRound, Menu, X } from 'lucide-react';
+import { ArrowRight, KeyRound, Menu, X } from 'lucide-react';
 
 const NAV_LINKS = [
-  { href: '#workspace', label: '01 WORKSPACE' },
-  { href: '#how-it-works', label: '02 HOW IT WORKS' },
-  { href: '#capabilities', label: '03 CAPABILITIES' },
-  { href: '#about', label: '04 ABOUT' },
+  { href: '#how-it-works', label: '01 HOW IT WORKS' },
+  { href: '#capabilities', label: '02 CAPABILITIES' },
+  { href: '#about', label: '03 ABOUT' },
 ];
 
 /**
- * Sticky editorial top navigation bar with BriefReady brand wordmark, section anchors,
- * mobile drawer toggle, and BYOK modal trigger.
+ * Sticky editorial top navigation bar for the Homepage (`/`) with BriefReady brand wordmark,
+ * landing section anchors, mobile drawer toggle, BYOK modal button, and OPEN WORKSPACE CTA.
  */
-export default function Navbar({ apiKey, onOpenApiKeyModal }) {
+export default function Navbar({ apiKey, onOpenApiKeyModal, onOpenWorkspace }) {
   // Controls mobile dropdown navigation on small viewports
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const handleOpenModal = () => {
     setMobileMenuOpen(false);
     onOpenApiKeyModal();
+  };
+
+  const handleOpenWorkspace = () => {
+    setMobileMenuOpen(false);
+    onOpenWorkspace();
   };
 
   return (
@@ -61,17 +65,26 @@ export default function Navbar({ apiKey, onOpenApiKeyModal }) {
           ))}
         </nav>
 
-        {/* Right: API KEY button + mobile menu trigger */}
+        {/* Right: API KEY button + OPEN WORKSPACE button + mobile menu trigger */}
         <div className="flex shrink-0 items-center gap-2 sm:gap-3">
           <button
             type="button"
             onClick={handleOpenModal}
-            className={`brutal-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#142139] sm:gap-2 sm:px-3.5 sm:py-2 sm:text-xs sm:tracking-[0.08em] ${
+            className={`brutal-btn hidden items-center gap-1.5 px-3 py-2 font-mono-tech text-xs font-bold tracking-[0.08em] text-[#142139] sm:inline-flex ${
               apiKey ? 'bg-[#D4E96F]' : 'bg-[#FFFFFF] hover:bg-[#D4E96F]'
             }`}
           >
             <KeyRound className="h-3.5 w-3.5 text-[#E91C25]" />
             <span>{apiKey ? 'API KEY ACTIVE' : 'API KEY'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleOpenWorkspace}
+            className="brutal-btn inline-flex items-center gap-1.5 bg-[#E91C25] px-3 py-1.5 font-mono-tech text-[11px] font-bold tracking-[0.06em] text-[#FFFFFF] sm:px-3.5 sm:py-2 sm:text-xs sm:tracking-[0.08em]"
+          >
+            <span>OPEN WORKSPACE</span>
+            <ArrowRight className="h-3.5 w-3.5" />
           </button>
 
           <button
@@ -106,6 +119,14 @@ export default function Navbar({ apiKey, onOpenApiKeyModal }) {
                   {link.label}
                 </a>
               ))}
+              <button
+                type="button"
+                onClick={handleOpenModal}
+                className="flex items-center gap-2 py-3 text-left font-mono-tech text-xs font-bold tracking-[0.08em] text-[#142139] hover:text-[#E91C25]"
+              >
+                <KeyRound className="h-3.5 w-3.5 text-[#E91C25]" />
+                <span>{apiKey ? 'API KEY ACTIVE' : 'API KEY'}</span>
+              </button>
             </div>
           </motion.nav>
         )}
